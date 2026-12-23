@@ -99,6 +99,30 @@ The output contract is documented in `docs/dataset-schema.md`. A campaign can
 be resumed using stable scenario IDs; completed incidents are skipped without
 re-running workloads or duplicating collection output.
 
+## Offline graph and feature boundary
+
+Checkpoint 1.6 adds `src/clinweave/graph/`, an offline NetworkX-based extractor.
+It rebuilds span indexes independently for each Tempo trace and creates an edge
+only when a CLIENT span's parent is the observed SERVER span in the target
+service. The expected static manifest is never consulted during extraction.
+Observed nodes remain in snapshots even when they have no measured edge in a
+window.
+
+Snapshots use configurable half-open UTC windows. Counter deltas identify
+resets, span/log timestamps are aligned to the window, and unavailable values
+carry false masks instead of fabricated zeros. Node features cover request and
+error rates, latency statistics, trace/span counts, and log error frequency.
+Edge features cover observed call count, CLIENT latency, and failure status when
+available. Baseline-relative features use only the incident's earlier baseline
+windows; recovery observations cannot influence them. Prometheus request/error
+rates remain separate from SERVER-span-derived request/error rates. Counter
+extraction brackets windows against the independent 5-second Prometheus scrape
+and 10-second OTLP export clocks; sparse or unavailable measurements remain
+masked, with per-feature provenance identifying Prometheus, Tempo SERVER spans,
+or Loki. Ground-truth labels are exported separately for later supervised
+evaluation, and no phase, target, fault, scenario, or run identifier is a model
+feature.
+
 ## System boundaries
 
 - **Backend and analytical engines:** Python package under `src/clinweave`; owns API boundaries, correlation, graph analysis, explanation, impact assessment, and recovery planning as they are implemented in later checkpoints.

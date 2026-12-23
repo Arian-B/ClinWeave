@@ -159,3 +159,58 @@ Not performed by design:
 - No full dataset campaign was generated.
 - No containers were started and no dependencies were installed.
 - No ML models or analytical feature extraction were implemented.
+
+## Checkpoint 1.6 — Offline Temporal Dependency Graph Construction and Feature Engineering
+
+Implemented:
+
+- Added `src/clinweave/graph/` for offline telemetry parsing, per-request coverage auditing, trace-local dependency extraction, counter-reset handling, temporal snapshots, masked features, and baseline-relative comparisons.
+- Added `scripts/build_graph_dataset.py` to process existing pilot artifacts without contacting live telemetry services or generating incidents.
+- Added separate graph snapshots, feature schema, supervised labels, and extraction-quality reports designed for later PyTorch Geometric conversion.
+- Added tests for edge direction, half-open timestamp boundaries, counter resets, missing measurements, cross-trace isolation, coverage auditing, and label leakage.
+- Added NetworkX as a runtime dependency in `pyproject.toml`; dependencies were not installed in this checkpoint.
+
+Known limitations:
+
+- Feature extraction uses available Prometheus counters, Tempo spans, and structured Loki logs; it does not infer absent measurements or repair incomplete traces.
+- Span and log latency statistics describe observed synthetic telemetry and may include multiple service-level observations for one workflow.
+- The output is a NetworkX-compatible JSON representation, not yet a PyTorch Geometric data object or trained model dataset.
+
+## Checkpoint 1.6 feature-audit refinement
+
+Audit of pilot-001 raw telemetry found that Prometheus samples were 5 seconds
+apart while the services exported OTLP metrics every 10 seconds. The previous
+extractor selected only samples strictly inside each half-open graph window;
+windows ending just before an export therefore produced observed zero counter
+deltas despite SERVER spans in the same window. It also left error rates null
+when healthy services had no sparse `clinweave_http_errors_total` series.
+
+Refinements:
+
+- Counter deltas now use nearest boundary samples with a one-second alignment
+  tolerance, retain reset/insufficient-sample states, and aggregate each
+  Prometheus label series before service-level totals.
+- Error rates use actual error-counter deltas when present and an explicit zero
+  only when an observed request counter supports the absent-error-series
+  interpretation. Other missing values remain masked.
+- Separate `server_span_request_rate` and `server_span_error_rate` features are
+  derived from observed Tempo SERVER spans, with per-feature provenance; they
+  never replace Prometheus features silently.
+- Baseline-relative features are now causal: each snapshot sees only prior
+  baseline observations, and the first baseline snapshot has masked relative
+  features rather than a summary computed from future baseline windows.
+- Added regression tests for healthy zero-error traffic, nonzero traffic,
+  injected failures, sparse sampling, span-derived rates, and causal baselines.
+
+The current 20-second window option was evaluated against the 5-second scrape
+interval and 10-second export interval; it provides multiple scrape points per
+window but can still expose export lag, so provenance and masks remain required.
+Across the three existing pilot incidents, the offline audit produced 18
+10-second snapshots per incident and 9 20-second snapshots per incident. At
+20 seconds, Prometheus request-rate coverage was 189/189 node-snapshots,
+Prometheus error-rate coverage was 186/189, and SERVER-span request-rate
+coverage was 188/189. The three masked Prometheus error-rate cases remain
+explicitly unavailable rather than being replaced with zero. These counts are
+an audit of the existing raw artifacts; no new incident or persistent dataset
+was generated.
+Raw pilot telemetry and ground-truth label files were not modified.
