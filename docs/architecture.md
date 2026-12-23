@@ -2,7 +2,7 @@
 
 ## Status of this document
 
-This document separates the planned research architecture from delivered components. Checkpoint 1.3 implements multimodal OpenTelemetry export for the synthetic service testbed; analytical correlation, graph analysis, and recovery logic remain planned.
+This document separates the planned research architecture from delivered components. Checkpoint 1.4 adds reproducible workload generation and controlled fault experiments on top of the Checkpoint 1.3 observability layer; analytical correlation, graph analysis, and recovery logic remain planned.
 
 ## Planned data flow
 
@@ -65,6 +65,16 @@ The collector configuration routes OTLP traces to Tempo, metrics to its Promethe
 - Grafana `11.2.0`
 
 The observability containers use `clinweave-observability`; only the collector also joins `clinweave-net` to receive telemetry. Prometheus, Tempo, Loki, and Grafana additionally join the non-internal `clinweave-observability-ingress` bridge network so Docker Desktop can publish their existing localhost-only ports: `9090`, `3200`, `3100`, and `3000`, respectively. The Collector remains exclusively on the two existing backend/observability networks. Healthcare services remain isolated from host access and expose no additional ports.
+
+## Workload and fault-control boundaries
+
+`scripts/workload_generator.py` uses a seeded `random.Random`, deterministic synthetic patient identifiers, deterministic correlation IDs, bounded concurrency, a configured request rate, and a complete four-workflow distribution. It records request outcomes as observations but does not add workload or fault labels to application telemetry.
+
+Fault configuration is a container-local JSON file at `/tmp/clinweave-fault.json` (configurable with `CLINWEAVE_FAULT_CONFIG`). The only control path is `docker compose exec <service> python -m services.simulated.common.fault_control ...`. The request middleware reads the file for non-health requests only. Latency is bounded to five seconds; failure probability is bounded to 0–1; and configuration duration is bounded to one hour. Expired files are removed automatically. Scenario cleanup also clears the file in `finally` blocks.
+
+The three supported fault types are `latency`, always-on `http_503`, and probabilistic `intermittent` 503 responses. Fault details are not emitted as log fields, metric labels, span attributes, or trace events. The scenario runner stores ground truth separately from observations to avoid contaminating future analytical datasets.
+
+Trace verification fetches actual Tempo trace payloads, extracts service names and span IDs, and verifies that each expected manifest edge is represented by a CLIENT span whose child is a SERVER span in the target service. The manifest is evaluation ground truth only; it is not treated as a telemetry-derived dependency graph.
 
 ## System boundaries
 

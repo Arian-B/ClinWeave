@@ -109,3 +109,35 @@ Known limitations:
 - Filtered Loki results by the smoke test's unique correlation ID, which is present in the exported JSON application log body.
 - Made Loki HTTP 400 query errors fail immediately instead of being retried as ingestion delays.
 - Reviewed the Grafana dashboard; it contains Prometheus targets only and no invalid Loki query.
+
+## Checkpoint 1.4 — Reproducible Workload Generation and Controlled Fault Injection
+
+Implemented:
+
+- Strengthened Tempo verification to fetch actual traces and validate CLIENT-to-SERVER parent-child relationships for every dependency edge in the static evaluation manifest.
+- Added `scripts/workload_generator.py` with seeded workflow selection, configurable request rate, duration, complete workflow distribution, bounded concurrency, and deterministic synthetic request identifiers.
+- Added container-local fault configuration and `docker compose exec` control commands for bounded latency, HTTP 503, and intermittent 503 scenarios.
+- Added automatic fault expiration, safe limits, and `finally` cleanup in the scenario runner.
+- Added `scripts/run_scenario.py` with baseline, fault-active, recovery, dry-run, target service, severity, phase duration, request rate, and seed controls.
+- Added separate ground-truth incident manifests and observed workflow result artifacts under `artifacts/scenarios/`.
+- Kept fault labels out of normal application logs, metrics, and traces.
+- Added tests for workload configuration/reproducibility, fault activation/expiration/cleanup, trace relationships, and experiment metadata separation.
+
+Verification status:
+
+- No live workload or fault experiment was executed.
+- No containers were started and no host dependencies were installed.
+- Python compilation, JSON validation, and Compose configuration rendering passed.
+- Automated pytest execution was not run because host pytest/dependencies were intentionally not installed.
+
+Checkpoint 1.4 runtime regression correction:
+
+- Fixed the shared request middleware so health requests, inactive or expired faults, latency-only faults, and non-selected intermittent requests continue through `call_next`.
+- Preserved HTTP 503 fault short-circuiting, correlation-ID response propagation, telemetry recording, structured request logging, and health-check telemetry exclusion.
+- Added regression coverage for healthy requests, health checks during active faults, latency faults, injected HTTP 503 responses, non-failing intermittent requests, and expired faults using the Compose fault configuration mechanism.
+
+Known limitations:
+
+- The workload generator schedules requests at a target rate but does not provide closed-loop load control.
+- Fault injection is process-local to the selected container and is intended only for synthetic development experiments.
+- Scenario results are observations for future research evaluation, not analytical conclusions or clinical outcomes.

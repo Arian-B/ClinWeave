@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import time
 import uuid
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -18,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .errors import DownstreamServiceError, DownstreamTimeoutError, ServiceError
+from .faults import FaultController
 
 CORRELATION_HEADER = "X-Correlation-ID"
 HEALTH_PATH = "/health"
@@ -139,6 +142,8 @@ def create_service_app(service_name: str) -> FastAPI:
     app.state.service_name = service_name
     telemetry = Telemetry(service_name)
     app.state.telemetry = telemetry
+    fault_controller = FaultController()
+    app.state.fault_controller = fault_controller
 
     @app.middleware("http")
     async def request_context(request: Request, call_next: Callable[..., Awaitable[Any]]) -> Any:
@@ -148,7 +153,17 @@ def create_service_app(service_name: str) -> FastAPI:
         status = 500
         response = None
         try:
-            response = await call_next(request)
+            if request.url.path != HEALTH_PATH:
+                fault = fault_controller.active()
+                if fault is not None:
+                    if fault.fault_type == "latency":
+                        await asyncio.sleep(fault.severity)
+                    elif fault_controller.should_fail(fault, _stable_probability(correlation_id)):
+                        response = error_response(request, "SERVICE_UNAVAILABLE", "Synthetic service unavailable", 503)
+            # No fault, health request, latency-only fault, and an intermittent
+            # request that was not selected all continue through the service.
+            if response is None:
+                response = await call_next(request)
             status = response.status_code
         finally:
             duration_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -216,6 +231,11 @@ def _current_span_context() -> tuple[str | None, str | None]:
     except Exception:
         pass
     return None, None
+
+
+def _stable_probability(value: str) -> float:
+    digest = hashlib.sha256(value.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") / float(2**64)
 
 
 def error_response(

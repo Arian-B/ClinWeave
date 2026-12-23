@@ -4,6 +4,7 @@ x-otel-environment: &otel-environment
   OTEL_ENABLED: "true"
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
   OTEL_METRIC_EXPORT_INTERVAL_MS: "10000"
+  CLINWEAVE_FAULT_CONFIG: /tmp/clinweave-fault.json
 
 x-service-common: &service-common
   build:
