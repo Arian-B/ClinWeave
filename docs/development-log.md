@@ -56,6 +56,37 @@ Known limitations:
 - Authorization is a synthetic format check, not real identity or access control.
 - Workflow responses indicate accepted synthetic work; they do not represent clinical, financial, or operational decisions.
 
+## Checkpoint 1.3 — Multimodal Observability
+
+Implemented:
+
+- Added pinned OpenTelemetry Python API, SDK, OTLP/gRPC exporter, FastAPI instrumentation, and HTTPX instrumentation dependencies.
+- Added optional per-process telemetry initialization with graceful disablement when the collector is unavailable or telemetry is not configured.
+- Instrumented all seven services with distributed traces, bounded request/error counters, request-duration histograms, and OTLP structured application logs.
+- Preserved request correlation IDs and included trace/span IDs in structured application logs where available.
+- Excluded routine `/health` requests from analytical telemetry.
+- Added pinned OpenTelemetry Collector Contrib, Prometheus, Tempo, Loki, and Grafana services with lightweight local configurations.
+- Added Grafana data-source provisioning and a service observability dashboard.
+- Kept healthcare services on the isolated backend network; only the collector bridges into the observability network.
+- Added `scripts/smoke_observability.py` for workflow generation and bounded Prometheus, Tempo, and Loki ingestion checks.
+- Added configuration-focused automated tests.
+
+Verification status:
+
+- No host packages were installed.
+- No Docker images were built and no containers were started.
+- Python AST/bytecode compilation and JSON dashboard validation passed.
+- `docker compose config --quiet` passed without starting containers.
+- Automated pytest execution was attempted but system Python does not have pytest installed.
+- Runtime exporter and query API validation requires the user to deploy the Compose stack.
+
+Known limitations:
+
+- The stack uses local filesystem storage and short retention suitable for a development laptop, not production durability.
+- The smoke script verifies ingestion through query APIs but does not assert a particular trace topology or dashboard rendering.
+- Exact OTLP-to-Loki resource-attribute indexing behavior depends on the pinned Loki and Collector runtime combination; the smoke script queries log content rather than requiring a service label.
+- Telemetry is deliberately operational instrumentation only; no telemetry-derived graph, fault injection, ML, or clinical decision support is implemented.
+
 ## Compose networking correction
 
 - Preserved `clinweave-net` as the isolated internal backend network.
@@ -63,3 +94,18 @@ Known limitations:
 - Attached only `gateway` to both networks while retaining `127.0.0.1:8100:8000`.
 - Kept `auth`, `ehr`, `lab`, `pharmacy`, `billing`, and `records-store` exclusively on `clinweave-net`.
 - No Python code, service dependency, container, commit, or push was changed or started for this correction.
+
+## Observability port publication correction
+
+- Added the non-internal bridge network `clinweave-observability-ingress`.
+- Attached Prometheus, Tempo, Loki, and Grafana to both `clinweave-observability` and `clinweave-observability-ingress`.
+- Preserved localhost-only mappings `127.0.0.1:9090:9090`, `127.0.0.1:3200:3200`, `127.0.0.1:3100:3100`, and `127.0.0.1:3000:3000`.
+- Kept the OpenTelemetry Collector and healthcare services on their existing networks and preserved the gateway ingress configuration.
+- No Python code, telemetry configuration, volumes, containers, commits, or pushes were changed or started.
+
+## Loki smoke-query correction
+
+- Replaced the invalid empty LogQL selector with `{service_name=~".+"}`.
+- Filtered Loki results by the smoke test's unique correlation ID, which is present in the exported JSON application log body.
+- Made Loki HTTP 400 query errors fail immediately instead of being retried as ingestion delays.
+- Reviewed the Grafana dashboard; it contains Prometheus targets only and no invalid Loki query.

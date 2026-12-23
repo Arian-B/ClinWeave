@@ -2,7 +2,7 @@
 
 ## Status of this document
 
-This document separates the planned research architecture from delivered components. Checkpoint 1.2 implements the synthetic service testbed and its gateway workflows; analytical correlation, graph analysis, telemetry collection, and recovery logic remain planned.
+This document separates the planned research architecture from delivered components. Checkpoint 1.3 implements multimodal OpenTelemetry export for the synthetic service testbed; analytical correlation, graph analysis, and recovery logic remain planned.
 
 ## Planned data flow
 
@@ -43,6 +43,28 @@ billing -> records-store
 Each downstream call uses HTTPX and propagates `X-Correlation-ID`. `HTTP_TIMEOUT_SECONDS` configures client timeouts. Services return an `error` object containing `code`, `message`, `service`, and `correlation_id` for validation and downstream failures. Request logs are structured JSON with UTC timestamps.
 
 The Docker deployment uses two networks. All seven services remain on the isolated internal `clinweave-net` network for service discovery and backend communication. The `gateway` additionally joins the standard bridge network `clinweave-ingress`, which allows Docker Desktop to forward the existing `127.0.0.1:8100:8000` mapping to Windows. No other service joins the ingress network or publishes a host port.
+
+## Observability boundary
+
+Each service initializes the OpenTelemetry Python SDK only when `OTEL_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT` is set. FastAPI and HTTPX instrumentors create server and downstream client spans. The service runtime exports OTLP/gRPC traces, metrics, and logs to `otel-collector:4317`. Exporter setup is guarded so a missing or unavailable collector does not crash a healthcare service.
+
+The manual metrics are:
+
+- `clinweave_http_requests_total`
+- `clinweave_http_errors_total`
+- `clinweave_http_request_duration_ms`
+
+Their only dimensions are bounded `service`, route-template, and status values. Patient identifiers and correlation IDs are never metric labels. Application logs retain the correlation ID and add current trace and span IDs when a span is active. Routine `/health` requests are excluded from FastAPI analytical spans and manual metrics/logs.
+
+The collector configuration routes OTLP traces to Tempo, metrics to its Prometheus exporter for Prometheus scraping, and logs to Loki through OTLP/HTTP. Grafana is provisioned with Prometheus, Tempo, and Loki data sources plus a basic service request/error/duration dashboard. Component versions are explicitly pinned in `compose.yaml`:
+
+- OpenTelemetry Collector Contrib `0.109.0`
+- Prometheus `v2.54.1`
+- Tempo `2.6.1`
+- Loki `3.1.1`
+- Grafana `11.2.0`
+
+The observability containers use `clinweave-observability`; only the collector also joins `clinweave-net` to receive telemetry. Prometheus, Tempo, Loki, and Grafana additionally join the non-internal `clinweave-observability-ingress` bridge network so Docker Desktop can publish their existing localhost-only ports: `9090`, `3200`, `3100`, and `3000`, respectively. The Collector remains exclusively on the two existing backend/observability networks. Healthcare services remain isolated from host access and expose no additional ports.
 
 ## System boundaries
 

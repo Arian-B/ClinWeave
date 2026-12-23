@@ -6,7 +6,7 @@ Failure prediction, forecasting, and anomaly detection are outside the core rese
 
 ## Current status
 
-Checkpoint 1.2 adds a seven-container synthetic hospital microservices testbed while preserving the analytical backend foundation. It provides deterministic records, typed request contracts, four gateway workflows, real HTTPX service calls, correlation IDs, standardized errors, structured JSON request logs, and Docker health checks. Analytical engines, fault injection, telemetry collection, and the frontend remain unimplemented.
+Checkpoint 1.3 adds optional multimodal observability to the seven-container synthetic hospital microservices testbed. All services export OpenTelemetry traces, metrics, and structured logs through an OpenTelemetry Collector to Prometheus, Tempo, and Loki, with Grafana provisioning. Analytical engines, fault injection, and the frontend remain unimplemented.
 
 ## Local development
 
@@ -29,6 +29,7 @@ From PowerShell, run the following commands from this directory:
 ```powershell
 docker compose up --build -d
 python scripts/smoke_testbed.py
+python scripts/smoke_observability.py
 docker compose ps
 docker compose down
 ```
@@ -45,3 +46,20 @@ Gateway workflow endpoints:
 Every request may provide `X-Correlation-ID`; the gateway and downstream services propagate it. If omitted, the gateway creates one. Logs are JSON objects containing UTC timestamp, service name, operation, duration, status, and correlation ID.
 
 The static `expected_dependency_manifest.json` is an evaluation reference only. It is not a graph generated from telemetry.
+
+## Observability deployment
+
+The observability stack is enabled by Compose and uses these host interfaces, all bound to loopback:
+
+- Prometheus: `http://127.0.0.1:9090`
+- Tempo query API: `http://127.0.0.1:3200`
+- Loki query API: `http://127.0.0.1:3100`
+- Grafana: `http://127.0.0.1:3000` (`admin` / `admin` for local development)
+
+The services send OTLP/gRPC to the collector on the isolated Docker network. `OTEL_ENABLED` defaults to false outside Compose, and exporter initialization failures disable telemetry rather than stopping healthcare request handling. Routine `/health` requests are excluded from analytical spans, metrics, and application logs.
+
+After deployment, run the bounded end-to-end check:
+
+```powershell
+python scripts/smoke_observability.py
+```

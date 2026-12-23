@@ -20,6 +20,102 @@ from fastapi.responses import JSONResponse
 from .errors import DownstreamServiceError, DownstreamTimeoutError, ServiceError
 
 CORRELATION_HEADER = "X-Correlation-ID"
+HEALTH_PATH = "/health"
+
+
+class Telemetry:
+    """Optional OpenTelemetry instruments for one service process."""
+
+    def __init__(self, service_name: str) -> None:
+        self.enabled = False
+        self.requests = None
+        self.errors = None
+        self.duration = None
+        if os.getenv("OTEL_ENABLED", "false").lower() not in {"1", "true", "yes", "on"}:
+            return
+        endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+        if not endpoint:
+            logging.getLogger(service_name).warning(
+                "OpenTelemetry enabled without OTEL_EXPORTER_OTLP_ENDPOINT; telemetry disabled"
+            )
+            return
+        try:
+            from opentelemetry import metrics, trace
+            from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
+            from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
+            from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+            from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+            from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+            from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
+            from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+            from opentelemetry.sdk.metrics import MeterProvider
+            from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+            from opentelemetry.sdk.resources import Resource
+            from opentelemetry.sdk.trace import TracerProvider
+            from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+            resource = Resource.create(
+                {
+                    "service.name": service_name,
+                    "service.version": "0.1.0",
+                    "deployment.environment": "synthetic-testbed",
+                }
+            )
+            insecure = endpoint.startswith("http://")
+            trace_provider = TracerProvider(resource=resource)
+            trace_provider.add_span_processor(
+                BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, insecure=insecure))
+            )
+            trace.set_tracer_provider(trace_provider)
+
+            metric_reader = PeriodicExportingMetricReader(
+                OTLPMetricExporter(endpoint=endpoint, insecure=insecure),
+                export_interval_millis=int(os.getenv("OTEL_METRIC_EXPORT_INTERVAL_MS", "10000")),
+            )
+            meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
+            metrics.set_meter_provider(meter_provider)
+
+            logger_provider = LoggerProvider(resource=resource)
+            logger_provider.add_log_record_processor(
+                BatchLogRecordProcessor(OTLPLogExporter(endpoint=endpoint, insecure=insecure))
+            )
+            logging.getLogger().addHandler(LoggingHandler(level=logging.INFO, logger_provider=logger_provider))
+
+            meter = metrics.get_meter("clinweave.testbed", "0.1.0")
+            self.requests = meter.create_counter(
+                "clinweave_http_requests_total",
+                description="Completed non-health HTTP requests",
+                unit="1",
+            )
+            self.errors = meter.create_counter(
+                "clinweave_http_errors_total",
+                description="Completed non-health HTTP requests with error status",
+                unit="1",
+            )
+            self.duration = meter.create_histogram(
+                "clinweave_http_request_duration_ms",
+                description="HTTP request duration excluding routine health checks",
+                unit="ms",
+            )
+
+            HTTPXClientInstrumentor().instrument()
+            self.FastAPIInstrumentor = FastAPIInstrumentor
+            self.enabled = True
+        except Exception:
+            logging.getLogger(service_name).exception("OpenTelemetry initialization failed; telemetry disabled")
+
+    def instrument_app(self, app: FastAPI) -> None:
+        if self.enabled:
+            self.FastAPIInstrumentor.instrument_app(app, excluded_urls="health")
+
+    def record(self, service_name: str, route: str, status: int, duration_ms: float) -> None:
+        if not self.enabled:
+            return
+        attributes = {"service": service_name, "route": route, "status": str(status)}
+        self.requests.add(1, attributes)
+        if status >= 400:
+            self.errors.add(1, attributes)
+        self.duration.record(duration_ms, attributes)
 
 
 class JsonFormatter(logging.Formatter):
@@ -41,6 +137,8 @@ def create_service_app(service_name: str) -> FastAPI:
     configure_logging()
     app = FastAPI(title=f"ClinWeave {service_name}", version="0.1.0")
     app.state.service_name = service_name
+    telemetry = Telemetry(service_name)
+    app.state.telemetry = telemetry
 
     @app.middleware("http")
     async def request_context(request: Request, call_next: Callable[..., Awaitable[Any]]) -> Any:
@@ -54,20 +152,25 @@ def create_service_app(service_name: str) -> FastAPI:
             status = response.status_code
         finally:
             duration_ms = round((time.perf_counter() - started) * 1000, 2)
-            operation = f"{request.method} {request.url.path}"
-            logging.getLogger(service_name).info(
-                "request_complete",
-                extra={
-                    "structured": {
-                        "correlation_id": correlation_id,
-                        "duration_ms": duration_ms,
-                        "operation": operation,
-                        "service_name": service_name,
-                        "status": status,
-                        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                    }
-                },
-            )
+            if request.url.path != HEALTH_PATH:
+                route_object = request.scope.get("route")
+                route = getattr(route_object, "path", None) or "unmatched"
+                telemetry.record(service_name, route, status, duration_ms)
+                span_context = _current_span_context()
+                structured = {
+                    "correlation_id": correlation_id,
+                    "duration_ms": duration_ms,
+                    "operation": f"{request.method} {route}",
+                    "service_name": service_name,
+                    "span_id": span_context[1],
+                    "status": status,
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                    "trace_id": span_context[0],
+                }
+                logging.getLogger(service_name).info(
+                    json.dumps(structured, separators=(",", ":")),
+                    extra={"structured": structured},
+                )
         if response is not None:
             response.headers[CORRELATION_HEADER] = correlation_id
         return response
@@ -99,7 +202,20 @@ def create_service_app(service_name: str) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"service": service_name, "status": "ok"}
 
+    telemetry.instrument_app(app)
     return app
+
+
+def _current_span_context() -> tuple[str | None, str | None]:
+    try:
+        from opentelemetry import trace
+
+        context = trace.get_current_span().get_span_context()
+        if context.is_valid:
+            return f"{context.trace_id:032x}", f"{context.span_id:016x}"
+    except Exception:
+        pass
+    return None, None
 
 
 def error_response(

@@ -1,5 +1,10 @@
 name: clinweave-testbed
 
+x-otel-environment: &otel-environment
+  OTEL_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+  OTEL_METRIC_EXPORT_INTERVAL_MS: "10000"
+
 x-service-common: &service-common
   build:
     context: .
@@ -24,7 +29,9 @@ services:
       - clinweave-net
       - clinweave-ingress
     environment:
+      <<: *otel-environment
       HTTP_TIMEOUT_SECONDS: "3.0"
+      OTEL_SERVICE_NAME: gateway
       AUTH_URL: http://auth:8000
       EHR_URL: http://ehr:8000
       LAB_URL: http://lab:8000
@@ -47,12 +54,18 @@ services:
   auth:
     <<: *service-common
     command: ["python", "-m", "uvicorn", "services.simulated.auth:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *otel-environment
+      HTTP_TIMEOUT_SECONDS: "3.0"
+      OTEL_SERVICE_NAME: auth
 
   ehr:
     <<: *service-common
     command: ["python", "-m", "uvicorn", "services.simulated.ehr:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
+      <<: *otel-environment
       HTTP_TIMEOUT_SECONDS: "3.0"
+      OTEL_SERVICE_NAME: ehr
       RECORDS_STORE_URL: http://records-store:8000
     depends_on:
       records-store:
@@ -62,7 +75,9 @@ services:
     <<: *service-common
     command: ["python", "-m", "uvicorn", "services.simulated.lab:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
+      <<: *otel-environment
       HTTP_TIMEOUT_SECONDS: "3.0"
+      OTEL_SERVICE_NAME: lab
       EHR_URL: http://ehr:8000
       RECORDS_STORE_URL: http://records-store:8000
     depends_on:
@@ -75,7 +90,9 @@ services:
     <<: *service-common
     command: ["python", "-m", "uvicorn", "services.simulated.pharmacy:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
+      <<: *otel-environment
       HTTP_TIMEOUT_SECONDS: "3.0"
+      OTEL_SERVICE_NAME: pharmacy
       EHR_URL: http://ehr:8000
       RECORDS_STORE_URL: http://records-store:8000
     depends_on:
@@ -88,7 +105,9 @@ services:
     <<: *service-common
     command: ["python", "-m", "uvicorn", "services.simulated.billing:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
+      <<: *otel-environment
       HTTP_TIMEOUT_SECONDS: "3.0"
+      OTEL_SERVICE_NAME: billing
       RECORDS_STORE_URL: http://records-store:8000
     depends_on:
       records-store:
@@ -97,6 +116,80 @@ services:
   records-store:
     <<: *service-common
     command: ["python", "-m", "uvicorn", "services.simulated.records_store:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *otel-environment
+      HTTP_TIMEOUT_SECONDS: "3.0"
+      OTEL_SERVICE_NAME: records-store
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.109.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./observability/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    networks:
+      - clinweave-net
+      - clinweave-observability
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2h
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks:
+      - clinweave-observability
+      - clinweave-observability-ingress
+    depends_on:
+      - otel-collector
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+    networks:
+      - clinweave-observability
+      - clinweave-observability-ingress
+
+  loki:
+    image: grafana/loki:3.1.1
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./observability/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    networks:
+      - clinweave-observability
+      - clinweave-observability-ingress
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - clinweave-observability
+      - clinweave-observability-ingress
+    depends_on:
+      - prometheus
+      - tempo
+      - loki
 
 networks:
   clinweave-net:
@@ -106,3 +199,16 @@ networks:
   clinweave-ingress:
     name: clinweave-ingress
     driver: bridge
+  clinweave-observability:
+    name: clinweave-observability
+    driver: bridge
+    internal: true
+  clinweave-observability-ingress:
+    name: clinweave-observability-ingress
+    driver: bridge
+
+volumes:
+  prometheus-data:
+  tempo-data:
+  loki-data:
+  grafana-data:
