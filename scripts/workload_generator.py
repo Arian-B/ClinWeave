@@ -33,6 +33,7 @@ class WorkloadConfig:
     seed: int
     max_concurrency: int = 20
     timeout_seconds: float = 5.0
+    run_id: str = ""
 
     def validate(self) -> None:
         if self.request_rate <= 0:
@@ -104,7 +105,10 @@ async def run_workload(config: WorkloadConfig) -> list[WorkflowExecution]:
             async with semaphore:
                 started_at = datetime.now(timezone.utc).isoformat()
                 started = time.perf_counter()
-                correlation_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"clinweave-workload:{config.seed}:{sequence}"))
+                run_scope = config.run_id or f"seed-{config.seed}"
+                correlation_id = str(
+                    uuid.uuid5(uuid.NAMESPACE_URL, f"clinweave-workload:{run_scope}:{config.seed}:{sequence}")
+                )
                 status_code: int | None = None
                 error: str | None = None
                 try:
@@ -148,6 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workflow-distribution", help="workflow=weight,...")
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--max-concurrency", type=int, default=20)
+    parser.add_argument("--run-id", default="", help="run scope for unique reproducible correlation IDs")
     parser.add_argument("--output", type=Path)
     return parser
 
@@ -161,6 +166,7 @@ def main() -> int:
         workflow_distribution=parse_distribution(args.workflow_distribution),
         seed=args.seed,
         max_concurrency=args.max_concurrency,
+        run_id=args.run_id,
     )
     results = asyncio.run(run_workload(config))
     payload = {"config": asdict(config), "results": [asdict(result) for result in results]}

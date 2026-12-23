@@ -141,3 +141,21 @@ Known limitations:
 - The workload generator schedules requests at a target rate but does not provide closed-loop load control.
 - Fault injection is process-local to the selected container and is intended only for synthetic development experiments.
 - Scenario results are observations for future research evaluation, not analytical conclusions or clinical outcomes.
+
+## Checkpoint 1.5 — Research Dataset Collection Pipeline
+
+Implemented:
+
+- Added run-scoped, deterministic correlation IDs to the seeded workload generator.
+- Extended scenario observations with actual UTC phase boundaries and ground-truth execution timestamps for fault activation and cleanup.
+- Added `scripts/dataset_collection.py` for bounded Prometheus range queries, Loki correlation-ID queries, Tempo trace retrieval, log-to-trace correlation, query limits, ingestion polling, and explicit missing/incomplete telemetry quality states.
+- Added `scripts/collect_dataset.py` for dry-run planning, a three-incident pilot campaign, sequential execution, and resumable completed-run detection.
+- Separated raw telemetry, workflow observations, collection metadata, data-quality reports, and ground-truth incident manifests per incident.
+- Added `docs/dataset-schema.md` and documented collection commands and limitations in the README and architecture record.
+- Added automated tests for run-scoped reproducibility, telemetry query windows/correlation, bounded collection metadata, and incomplete-data quality reporting.
+
+Not performed by design:
+
+- No full dataset campaign was generated.
+- No containers were started and no dependencies were installed.
+- No ML models or analytical feature extraction were implemented.

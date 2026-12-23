@@ -30,12 +30,18 @@ def timestamp_id(now: datetime | None = None) -> str:
     return value.strftime("%Y%m%dT%H%M%SZ")
 
 
-def build_incident_manifest(args: argparse.Namespace, scenario_id: str, created_at_utc: str) -> dict[str, Any]:
+def build_incident_manifest(
+    args: argparse.Namespace,
+    scenario_id: str,
+    created_at_utc: str,
+    run_id: str | None = None,
+) -> dict[str, Any]:
     """Build ground-truth metadata kept separate from telemetry and observations."""
 
     return {
         "schema_version": "1.0",
         "scenario_id": scenario_id,
+        "run_id": run_id or getattr(args, "run_id", scenario_id),
         "created_at_utc": created_at_utc,
         "ground_truth": {
             "target_service": args.target_service,
@@ -114,6 +120,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-concurrency", type=int, default=20)
     parser.add_argument("--compose-file", default="compose.yaml")
     parser.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
+    parser.add_argument("--scenario-id", help="stable scenario identifier, useful for campaign resumption")
+    parser.add_argument("--run-id", help="stable run scope for unique correlation IDs")
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -153,6 +161,7 @@ def write_artifacts(
 
 
 async def run_phase(config: WorkloadConfig, name: str, duration_seconds: float) -> dict[str, Any]:
+    started_at_utc = datetime.now(timezone.utc).isoformat()
     phase_config = WorkloadConfig(
         base_url=config.base_url,
         request_rate=config.request_rate,
@@ -161,10 +170,14 @@ async def run_phase(config: WorkloadConfig, name: str, duration_seconds: float) 
         seed=config.seed + sum((index + 1) * ord(character) for index, character in enumerate(name)),
         max_concurrency=config.max_concurrency,
         timeout_seconds=config.timeout_seconds,
+        run_id=config.run_id,
     )
     results = await run_workload(phase_config)
+    ended_at_utc = datetime.now(timezone.utc).isoformat()
     return {
         "phase": name,
+        "started_at_utc": started_at_utc,
+        "ended_at_utc": ended_at_utc,
         "seed": phase_config.seed,
         "execution_count": len(results),
         "results": [asdict(result) for result in results],
@@ -174,9 +187,10 @@ async def run_phase(config: WorkloadConfig, name: str, duration_seconds: float) 
 def main() -> int:
     args = build_parser().parse_args()
     validate_args(args)
-    scenario_id = timestamp_id() + "-" + uuid.uuid4().hex[:8]
+    run_id = args.run_id or uuid.uuid4().hex
+    scenario_id = args.scenario_id or timestamp_id() + "-" + uuid.uuid4().hex[:8]
     created_at_utc = datetime.now(timezone.utc).isoformat()
-    manifest = build_incident_manifest(args, scenario_id, created_at_utc)
+    manifest = build_incident_manifest(args, scenario_id, created_at_utc, run_id)
     observations: list[dict[str, Any]] = []
     base_config = WorkloadConfig(
         base_url=args.base_url,
@@ -185,13 +199,22 @@ def main() -> int:
         workflow_distribution=parse_distribution(args.workflow_distribution),
         seed=args.seed,
         max_concurrency=args.max_concurrency,
+        run_id=run_id,
     )
     fault_command = compose_fault_command(args.compose_file, args.target_service, "activate", args)
     clear_command = compose_fault_command(args.compose_file, args.target_service, "clear", args)
 
     if args.dry_run:
         for name, duration in (("baseline", args.baseline_seconds), ("fault-active", args.fault_seconds), ("recovery", args.recovery_seconds)):
-            observations.append({"phase": name, "duration_seconds": duration, "status": "not-run-dry-run"})
+            observations.append(
+                {
+                    "phase": name,
+                    "duration_seconds": duration,
+                    "status": "not-run-dry-run",
+                    "started_at_utc": None,
+                    "ended_at_utc": None,
+                }
+            )
         execute_command(fault_command, True)
         execute_command(clear_command, True)
     else:
@@ -199,10 +222,12 @@ def main() -> int:
         try:
             observations.append(asyncio.run(run_phase(base_config, "baseline", args.baseline_seconds)))
             execute_command(fault_command, False)
+            manifest["execution"]["fault_activated_at_utc"] = datetime.now(timezone.utc).isoformat()
             observations.append(asyncio.run(run_phase(base_config, "fault-active", args.fault_seconds)))
         finally:
             if fault_cleanup_required:
                 execute_command(clear_command, False)
+                manifest["execution"]["fault_cleared_at_utc"] = datetime.now(timezone.utc).isoformat()
         observations.append(asyncio.run(run_phase(base_config, "recovery", args.recovery_seconds)))
 
     scenario_dir = write_artifacts(args.artifacts_dir, scenario_id, manifest, observations)

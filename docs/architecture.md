@@ -2,7 +2,7 @@
 
 ## Status of this document
 
-This document separates the planned research architecture from delivered components. Checkpoint 1.4 adds reproducible workload generation and controlled fault experiments on top of the Checkpoint 1.3 observability layer; analytical correlation, graph analysis, and recovery logic remain planned.
+This document separates the planned research architecture from delivered components. Checkpoint 1.5 adds a reproducible dataset collection layer on top of the Checkpoint 1.4 workload and controlled fault experiments; analytical correlation, graph analysis, and recovery logic remain planned.
 
 ## Planned data flow
 
@@ -75,6 +75,29 @@ Fault configuration is a container-local JSON file at `/tmp/clinweave-fault.json
 The three supported fault types are `latency`, always-on `http_503`, and probabilistic `intermittent` 503 responses. Fault details are not emitted as log fields, metric labels, span attributes, or trace events. The scenario runner stores ground truth separately from observations to avoid contaminating future analytical datasets.
 
 Trace verification fetches actual Tempo trace payloads, extracts service names and span IDs, and verifies that each expected manifest edge is represented by a CLIENT span whose child is a SERVER span in the target service. The manifest is evaluation ground truth only; it is not treated as a telemetry-derived dependency graph.
+
+## Research dataset collection boundary
+
+`scripts/collect_dataset.py` runs one scenario at a time to prevent telemetry
+windows from overlapping. It uses the scenario runner's actual UTC phase
+boundaries, fault activation/clear timestamps, and run-scoped correlation IDs.
+The workload seed remains deterministic, while the run scope makes correlation
+IDs unique between runs. The collector queries Prometheus range data, retrieves
+Tempo traces, and queries Loki by the workflow correlation IDs. Trace IDs found
+in correlated log bodies are used for direct Tempo retrieval; a bounded Tempo
+search is used when no log trace ID is available.
+
+Each incident keeps four separate concerns: `raw_telemetry/` contains only
+telemetry API responses; `observations/` contains workflow execution outcomes;
+`ground_truth/` contains target and fault labels; and `metadata/` contains query,
+ingestion, limit, and quality information. No fault label, scenario
+configuration, or injected-failure identifier is copied into the observation
+file intended for future analytical features. Missing data and incomplete
+traces are retained and marked `partial`; they are never synthesized.
+
+The output contract is documented in `docs/dataset-schema.md`. A campaign can
+be resumed using stable scenario IDs; completed incidents are skipped without
+re-running workloads or duplicating collection output.
 
 ## System boundaries
 
