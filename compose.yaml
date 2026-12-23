@@ -1,0 +1,108 @@
+name: clinweave-testbed
+
+x-service-common: &service-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  restart: "no"
+  environment:
+    HTTP_TIMEOUT_SECONDS: "3.0"
+  networks:
+    - clinweave-net
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 5s
+
+services:
+  gateway:
+    <<: *service-common
+    command: ["python", "-m", "uvicorn", "services.simulated.gateway:app", "--host", "0.0.0.0", "--port", "8000"]
+    networks:
+      - clinweave-net
+      - clinweave-ingress
+    environment:
+      HTTP_TIMEOUT_SECONDS: "3.0"
+      AUTH_URL: http://auth:8000
+      EHR_URL: http://ehr:8000
+      LAB_URL: http://lab:8000
+      PHARMACY_URL: http://pharmacy:8000
+      BILLING_URL: http://billing:8000
+    ports:
+      - "127.0.0.1:8100:8000"
+    depends_on:
+      auth:
+        condition: service_healthy
+      ehr:
+        condition: service_healthy
+      lab:
+        condition: service_healthy
+      pharmacy:
+        condition: service_healthy
+      billing:
+        condition: service_healthy
+
+  auth:
+    <<: *service-common
+    command: ["python", "-m", "uvicorn", "services.simulated.auth:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  ehr:
+    <<: *service-common
+    command: ["python", "-m", "uvicorn", "services.simulated.ehr:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      HTTP_TIMEOUT_SECONDS: "3.0"
+      RECORDS_STORE_URL: http://records-store:8000
+    depends_on:
+      records-store:
+        condition: service_healthy
+
+  lab:
+    <<: *service-common
+    command: ["python", "-m", "uvicorn", "services.simulated.lab:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      HTTP_TIMEOUT_SECONDS: "3.0"
+      EHR_URL: http://ehr:8000
+      RECORDS_STORE_URL: http://records-store:8000
+    depends_on:
+      ehr:
+        condition: service_healthy
+      records-store:
+        condition: service_healthy
+
+  pharmacy:
+    <<: *service-common
+    command: ["python", "-m", "uvicorn", "services.simulated.pharmacy:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      HTTP_TIMEOUT_SECONDS: "3.0"
+      EHR_URL: http://ehr:8000
+      RECORDS_STORE_URL: http://records-store:8000
+    depends_on:
+      ehr:
+        condition: service_healthy
+      records-store:
+        condition: service_healthy
+
+  billing:
+    <<: *service-common
+    command: ["python", "-m", "uvicorn", "services.simulated.billing:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      HTTP_TIMEOUT_SECONDS: "3.0"
+      RECORDS_STORE_URL: http://records-store:8000
+    depends_on:
+      records-store:
+        condition: service_healthy
+
+  records-store:
+    <<: *service-common
+    command: ["python", "-m", "uvicorn", "services.simulated.records_store:app", "--host", "0.0.0.0", "--port", "8000"]
+
+networks:
+  clinweave-net:
+    name: clinweave-net
+    driver: bridge
+    internal: true
+  clinweave-ingress:
+    name: clinweave-ingress
+    driver: bridge

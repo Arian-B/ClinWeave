@@ -1,0 +1,14 @@
+{
+  "manifest_type": "expected_static_dependency_manifest",
+  "version": "1.0",
+  "purpose": "Evaluation reference for intended service calls; not a telemetry-derived graph.",
+  "services": {
+    "gateway": ["auth", "ehr", "lab", "pharmacy", "billing"],
+    "auth": [],
+    "ehr": ["records-store"],
+    "lab": ["ehr", "records-store"],
+    "pharmacy": ["ehr", "records-store"],
+    "billing": ["records-store"],
+    "records-store": []
+  }
+}
