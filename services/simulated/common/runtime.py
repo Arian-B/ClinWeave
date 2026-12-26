@@ -23,6 +23,7 @@ from .errors import DownstreamServiceError, DownstreamTimeoutError, ServiceError
 from .faults import FaultController
 
 CORRELATION_HEADER = "X-Correlation-ID"
+CORRELATION_SPAN_ATTRIBUTE = "clinweave.correlation_id"
 HEALTH_PATH = "/health"
 
 
@@ -67,7 +68,13 @@ class Telemetry:
             insecure = endpoint.startswith("http://")
             trace_provider = TracerProvider(resource=resource)
             trace_provider.add_span_processor(
-                BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, insecure=insecure))
+                BatchSpanProcessor(
+                    OTLPSpanExporter(endpoint=endpoint, insecure=insecure),
+                    schedule_delay_millis=int(os.getenv("OTEL_BSP_SCHEDULE_DELAY_MS", "500")),
+                    max_queue_size=int(os.getenv("OTEL_BSP_MAX_QUEUE_SIZE", "2048")),
+                    max_export_batch_size=int(os.getenv("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "256")),
+                    export_timeout_millis=int(os.getenv("OTEL_BSP_EXPORT_TIMEOUT_MS", "10000")),
+                )
             )
             trace.set_tracer_provider(trace_provider)
 
@@ -80,7 +87,13 @@ class Telemetry:
 
             logger_provider = LoggerProvider(resource=resource)
             logger_provider.add_log_record_processor(
-                BatchLogRecordProcessor(OTLPLogExporter(endpoint=endpoint, insecure=insecure))
+                BatchLogRecordProcessor(
+                    OTLPLogExporter(endpoint=endpoint, insecure=insecure),
+                    schedule_delay_millis=int(os.getenv("OTEL_BLRP_SCHEDULE_DELAY_MS", "500")),
+                    max_queue_size=int(os.getenv("OTEL_BLRP_MAX_QUEUE_SIZE", "2048")),
+                    max_export_batch_size=int(os.getenv("OTEL_BLRP_MAX_EXPORT_BATCH_SIZE", "256")),
+                    export_timeout_millis=int(os.getenv("OTEL_BLRP_EXPORT_TIMEOUT_MS", "10000")),
+                )
             )
             logging.getLogger().addHandler(LoggingHandler(level=logging.INFO, logger_provider=logger_provider))
 
@@ -149,6 +162,7 @@ def create_service_app(service_name: str) -> FastAPI:
     async def request_context(request: Request, call_next: Callable[..., Awaitable[Any]]) -> Any:
         correlation_id = request.headers.get(CORRELATION_HEADER) or str(uuid.uuid4())
         request.state.correlation_id = correlation_id
+        _set_current_span_attribute(CORRELATION_SPAN_ATTRIBUTE, correlation_id)
         started = time.perf_counter()
         status = 500
         response = None
@@ -231,6 +245,19 @@ def _current_span_context() -> tuple[str | None, str | None]:
     except Exception:
         pass
     return None, None
+
+
+def _set_current_span_attribute(name: str, value: str) -> None:
+    """Attach request identity to the active FastAPI server span when present."""
+    try:
+        from opentelemetry import trace
+
+        span = trace.get_current_span()
+        if span is not None and span.is_recording():
+            span.set_attribute(name, value)
+    except Exception:
+        # Telemetry is optional and must never change request behavior.
+        pass
 
 
 def _stable_probability(value: str) -> float:

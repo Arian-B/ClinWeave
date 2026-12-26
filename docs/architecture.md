@@ -64,6 +64,28 @@ The collector configuration routes OTLP traces to Tempo, metrics to its Promethe
 - Loki `3.1.1`
 - Grafana `11.2.0`
 
+Checkpoint 1.7.3 refinement adds `clinweave.correlation_id` to the active
+FastAPI server span. The value is synthetic request identity, not a metric
+label or a model feature. Dataset collection searches Tempo independently for
+each phase-assigned correlation ID using the pinned Tempo 2.6 `/api/search`
+TraceQL interface (`span.clinweave.correlation_id`), then retrieves discovered
+trace IDs in bounded batches. Loki-derived trace IDs remain a compatibility
+supplement and are not required for Tempo discovery.
+
+Telemetry query ranges are padded by a configurable, bounded interval (15
+seconds by default) before and after the recorded phase. The original phase
+timestamps remain the analytical boundaries. Returned logs are queried per
+phase-assigned correlation ID, and returned traces are associated through the
+span attribute or the exact phase log correlation mapping; padding is never
+used to expand analytical feature windows.
+
+The Python SDK uses bounded span/log batch queues and short export timeouts.
+The Collector uses bounded Tempo/Loki sending queues and retry windows capped
+at 30 seconds. Collection retries remain separately bounded by attempt count
+and ingestion deadline. Missing modality coverage, discovery failures,
+retrieval failures, truncation, and query boundaries are persisted in phase
+quality metadata. The 100% log-and-trace acceptance policy is unchanged.
+
 The observability containers use `clinweave-observability`; only the collector also joins `clinweave-net` to receive telemetry. Prometheus, Tempo, Loki, and Grafana additionally join the non-internal `clinweave-observability-ingress` bridge network so Docker Desktop can publish their existing localhost-only ports: `9090`, `3200`, `3100`, and `3000`, respectively. The Collector remains exclusively on the two existing backend/observability networks. Healthcare services remain isolated from host access and expose no additional ports.
 
 ## Workload and fault-control boundaries
@@ -99,6 +121,29 @@ The output contract is documented in `docs/dataset-schema.md`. A campaign can
 be resumed using stable scenario IDs; completed incidents are skipped without
 re-running workloads or duplicating collection output.
 
+## Checkpoint 1.7 balanced campaign boundary
+
+The balanced campaign planner defines a 7-service × 3-fault × 5-repetition
+matrix. It assigns repetitions 1–3 to train, 4 to validation, and 5 to test
+within every service/fault stratum, so all windows from one incident remain in
+one partition. A seeded shuffle controls execution order without changing split
+membership. Pilot campaign IDs are excluded from the final evaluation manifest.
+
+`collect_dataset.py --full-campaign` executes the existing scenario runner and
+telemetry collector sequentially. `--batch-size` bounds one invocation;
+`--resume` loads the immutable planned order, skips completed incidents, and
+persists progress after each result. Atomic campaign metadata updates make
+interruption recoverable. Raw telemetry for a completed incident is never
+re-executed or overwritten by resume. The summary records verified fault
+activation/cleanup timestamps, workflow counts, phase telemetry coverage, and
+scenario or collection failures.
+
+Campaign labels and split metadata remain outside graph features. The graph
+extractor receives only raw telemetry and observation artifacts. Counter
+alignment is limited to the selected phase and its analysis cutoff, so a
+boundary sample from a later phase or after the cutoff cannot enter a prior
+snapshot. Missing values continue to use explicit masks.
+
 ## Offline graph and feature boundary
 
 Checkpoint 1.6 adds `src/clinweave/graph/`, an offline NetworkX-based extractor.
@@ -108,7 +153,14 @@ service. The expected static manifest is never consulted during extraction.
 Observed nodes remain in snapshots even when they have no measured edge in a
 window.
 
-Snapshots use configurable half-open UTC windows. Counter deltas identify
+At graph schema `1.7.3`, snapshots use configurable half-open UTC windows
+constructed independently inside each actual phase boundary. Only complete
+windows are emitted; residual phase durations and gaps between phases are
+recorded in `graph_window_audit` and skipped. No transition window has a
+`phase=None` label, and no snapshot mixes telemetry from different phases.
+Each snapshot's causal `analysis_cutoff_utc` is clamped to that snapshot's
+window end, even when a caller supplies a later phase-level cutoff.
+Counter deltas identify
 resets, span/log timestamps are aligned to the window, and unavailable values
 carry false masks instead of fabricated zeros. Node features cover request and
 error rates, latency statistics, trace/span counts, and log error frequency.
@@ -120,8 +172,66 @@ extraction brackets windows against the independent 5-second Prometheus scrape
 and 10-second OTLP export clocks; sparse or unavailable measurements remain
 masked, with per-feature provenance identifying Prometheus, Tempo SERVER spans,
 or Loki. Ground-truth labels are exported separately for later supervised
-evaluation, and no phase, target, fault, scenario, or run identifier is a model
-feature.
+evaluation, and no phase, target, fault, severity, scenario, run identifier, or
+ground-truth metadata is a model feature.
+
+### Phase timing and fault safety
+
+`scripts/run_scenario.py` records UTC phase boundaries for reporting and uses
+`time.monotonic()` for execution deadlines. `run_workload()` retains its fixed,
+seeded request count and schedule; when it completes early, the runner waits
+for the remaining deadline instead of sending extra requests. Slow in-flight
+requests are allowed to complete before the next phase, and a phase is marked
+invalid if its overrun exceeds the configured bounded limit.
+
+Fault activation uses the configured fault-active duration plus a bounded
+expiration safety margin. This prevents activation or scheduling overhead from
+ending a fault before the intended interval. Explicit container-local cleanup
+still runs in `finally`; automatic expiration remains an independent safety
+mechanism. Cleanup failures, incomplete phases and excessive overruns are
+recorded as execution failures rather than accepted as valid incidents.
+
+The revised graph output is written to `graph_dataset_1_7_3/` by default. It is
+not a byte-compatible rewrite of `graph_dataset_1_7_2/`; raw telemetry, labels,
+and prior graph outputs remain preserved.
+
+## Checkpoint 1.7.2 telemetry reliability and campaign integrity
+
+Collection separates `execution_status`, `telemetry_quality_status`, and
+`dataset_eligible`. An execution can be complete while remaining ineligible
+because correlation coverage is incomplete, a trace retrieval failed, a phase
+is missing raw files, or a bounded query was truncated. The default acceptance
+policy requires 100% Loki and Tempo correlation coverage, rejects truncation,
+and permits at most three collection attempts. Thresholds and limits are
+recorded in phase metadata and are configurable for a qualification run.
+
+Tempo retrieval deduplicates discovered IDs, applies a configurable overall
+limit, and fetches them in bounded batches. Loki and Tempo reports list missing
+correlation IDs and truncated IDs explicitly. Retries stop at both the ingestion
+deadline and `max_collection_attempts`; collection never retries indefinitely.
+Coverage is calculated independently per phase, so telemetry from another phase
+cannot satisfy the current phase.
+
+Canonical raw phase files are immutable. `--recollect-partial` writes a new
+timestamped attempt under `recollections/` for a completed execution with poor
+telemetry; it never reruns the incident or overwrites canonical raw files.
+Resume adopts completed execution artifacts even when telemetry is partial,
+while incomplete scenario artifacts remain eligible for execution resumption.
+Checkpoint 1.7 remains qualification-only. Final evaluation requires a fresh
+campaign ID using the same seed-derived plan.
+
+The balanced planner allocates four workload rates by seeded round-robin within
+each split after deterministic ordering. Campaign metadata includes a rate audit
+by split, service, fault, and service/fault stratum, reducing workload-rate
+confounding without changing incident-level split membership.
+
+Graph extraction remains offline and uses only actual Tempo CLIENT-to-SERVER
+relationships. Observed isolated nodes are retained, incomplete incident
+directories are reported instead of treated as valid empty graphs, and schema
+`1.7.2` records phase-boundary provenance. Phase boundaries and fault labels are
+offline ground truth only; they are never model features or assumed available to
+live RCA. Counter samples remain limited to the phase and causal analysis
+cutoff.
 
 ## System boundaries
 
@@ -132,4 +242,7 @@ feature.
 - **Frontend boundary:** `frontend`; reserved for a future TypeScript/React client communicating through explicit backend APIs.
 - **Artifacts and models:** `artifacts` and `models`; generated outputs only, excluded from source control by default.
 
-No database, Kubernetes deployment, cloud infrastructure, production integration, ML, fault injection, fabricated telemetry, or clinical decision support is part of this checkpoint.
+No database, Kubernetes deployment, cloud infrastructure, production integration,
+ML, fabricated telemetry, or clinical decision support is part of this
+checkpoint. The existing controlled synthetic fault mechanism is retained but
+is not expanded here.

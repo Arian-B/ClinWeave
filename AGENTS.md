@@ -29,6 +29,29 @@ The research is incident-driven. Predictive failure detection, forecasting, and 
 - Run the relevant tests before claiming they passed; distinguish unrun checks from successful checks.
 - Preserve reproducibility: pin or constrain dependencies in project configuration, document commands, use deterministic seeds where applicable, and avoid environment-specific assumptions.
 
+## Persistent engineering protocol
+
+- Before editing, inspect the relevant repository files, interfaces, callers,
+  dependencies, schemas, tests, and existing workspace changes. Reuse existing
+  abstractions, assess cross-module impacts, preserve compatibility, and avoid
+  unrelated changes.
+- Add focused regression tests for changed behavior. Do not claim tests passed
+  when they were unavailable or not executed; clearly distinguish validation
+  performed in the agent environment from validation the user must run.
+- Protect research integrity: prevent temporal and train/test leakage, preserve
+  raw artifacts, keep ground truth and experiment configuration separate from
+  model inputs, and never fabricate results, telemetry, coverage, or benchmarks.
+- Prefer the smallest maintainable change that fits the current architecture.
+  Do not add speculative dependencies, duplicate abstractions, placeholder
+  business logic, or mock functionality presented as real functionality.
+- Completion reports must summarize changed files, integration impacts, data
+  contracts, assumptions, unresolved risks, validation performed, and exact
+  commands the user can execute.
+- The user is responsible for dependency installation, live experiments,
+  Docker and other infrastructure operations, tests unavailable in Codex,
+  Git commits, and Git pushes. Do not perform those actions unless explicitly
+  authorized by a later instruction.
+
 ## Repository and workflow rules
 
 - Preserve unrelated workspace content and inspect existing changes before editing.

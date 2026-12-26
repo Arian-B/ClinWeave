@@ -4,9 +4,22 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+
+
+_TRACE_ID_PATTERN = re.compile(r"^[0-9a-fA-F]{1,32}$")
+
+
+def canonical_trace_id(value: Any) -> str:
+    """Normalize fixed-width hexadecimal trace IDs before graph extraction."""
+
+    text = str(value).strip()
+    if _TRACE_ID_PATTERN.fullmatch(text):
+        return text.lower().zfill(32)
+    return text
 
 
 def parse_utc(value: str) -> datetime:
@@ -68,7 +81,7 @@ def _span_times(span: dict[str, Any]) -> tuple[float | None, float | None]:
 
 def iter_trace_spans(trace_item: dict[str, Any]) -> Iterable[dict[str, Any]]:
     payload = trace_item.get("response", trace_item)
-    trace_id = trace_item.get("trace_id")
+    trace_id = canonical_trace_id(trace_item["trace_id"]) if trace_item.get("trace_id") else None
     for batch in payload.get("batches", payload.get("resourceSpans", [])):
         resource = attribute_map(batch.get("resource", {}).get("attributes", []))
         service = resource.get("service.name")
@@ -98,7 +111,19 @@ def iter_trace_spans(trace_item: dict[str, Any]) -> Iterable[dict[str, Any]]:
 
 
 def trace_items_from_raw(raw: dict[str, Any] | None) -> list[dict[str, Any]]:
-    return list((raw or {}).get("traces", []))
+    unique: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in (raw or {}).get("traces", []):
+        trace_id = item.get("trace_id")
+        key = canonical_trace_id(trace_id) if trace_id else f"missing:{len(unique)}"
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized = dict(item)
+        if trace_id:
+            normalized["trace_id"] = key
+        unique.append(normalized)
+    return unique
 
 
 def extract_trace_edges(
@@ -252,7 +277,7 @@ def audit_phase(phase: dict[str, Any]) -> dict[str, Any]:
 def audit_incident(incident: dict[str, Any]) -> dict[str, Any]:
     phases = [audit_phase(phase) for phase in incident["phases"]]
     return {
-        "schema_version": "1.6",
+        "schema_version": "1.7.2",
         "scenario_id": incident["manifest"].get("scenario_id", incident["incident_dir"].name),
         "status": "complete" if phases and all(item["status"] == "complete" for item in phases) else "partial",
         "phases": phases,

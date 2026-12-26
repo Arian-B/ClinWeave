@@ -35,6 +35,20 @@ def test_healthy_request_continues_through_middleware(fault_client) -> None:
     assert controller.active() is None
 
 
+def test_request_context_attaches_correlation_to_active_server_span(fault_client, monkeypatch) -> None:
+    client, _ = fault_client
+    attached: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "services.simulated.common.runtime._set_current_span_attribute",
+        lambda name, value: attached.append((name, value)),
+    )
+
+    response = client.get("/probe", headers={CORRELATION_HEADER: "span-correlation"})
+
+    assert response.status_code == 200
+    assert ("clinweave.correlation_id", "span-correlation") in attached
+
+
 def test_health_check_continues_during_active_fault(fault_client) -> None:
     client, controller = fault_client
     controller.activate("http_503", severity=1.0, duration_seconds=30)

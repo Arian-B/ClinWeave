@@ -214,3 +214,204 @@ explicitly unavailable rather than being replaced with zero. These counts are
 an audit of the existing raw artifacts; no new incident or persistent dataset
 was generated.
 Raw pilot telemetry and ground-truth label files were not modified.
+
+## Checkpoint 1.7 — Balanced Research Experiment Campaign
+
+Implemented:
+
+- Added `scripts/balanced_campaign.py` with a deterministic 105-incident
+  matrix, seeded execution order, varied workload rates, fault-specific
+  severities, and stable run/scenario identifiers.
+- Extended `scripts/collect_dataset.py` with `--full-campaign`, bounded
+  `--batch-size`, dry-run planning, resumable progress, atomic campaign
+  metadata, and safe interruption handling.
+- Added incident-level train/validation/test stratification with 3/1/1
+  repetitions per service/fault pair and explicit pilot exclusion.
+- Added campaign summaries auditing verified fault activation/cleanup,
+  workload counts, telemetry coverage, collection quality, and scenario
+  failures while retaining labels and configuration outside analytical data.
+- Added cutoff-aware graph counter extraction and regression tests preventing
+  later-phase or post-cutoff samples from entering earlier snapshots.
+
+Not performed by design:
+
+- The 105-incident campaign was not executed.
+- No containers were started, dependencies installed, ML models trained, or
+  commits/pushes created.
+
+## Checkpoint 1.7.2 — Telemetry Reliability and Campaign Integrity
+
+Implemented:
+
+- Added deduplicated, bounded Tempo trace retrieval with configurable limits,
+  batch sizes, explicit selected/collected counts, failed IDs, and truncation
+  reports.
+- Added per-phase correlation-ID coverage audits for Loki and Tempo, bounded
+  ingestion attempts, configurable acceptance thresholds, and separate
+  execution, telemetry-quality, and dataset-eligibility states.
+- Made canonical raw telemetry immutable and added recollection attempts for
+  completed executions with ineligible telemetry. Resume adopts complete
+  executions without rewriting raw artifacts; incomplete executions remain
+  resumable.
+- Kept Checkpoint 1.7 qualification-only and added a campaign-purpose guard
+  requiring a fresh campaign ID for final collection.
+- Added seeded per-split workload-rate allocation and rate audits by split,
+  service, fault, and service/fault stratum to reduce configuration confounding.
+- Hardened offline graph dataset processing for incomplete scenario directories,
+  preserved actual trace-derived edge direction and isolated nodes, and recorded
+  `1.7.2` schema and offline-ground-truth/causal-cutoff provenance.
+- Added `.gitattributes` consistent with `.editorconfig` without mass
+  renormalizing existing files, plus regression tests for >100 Tempo IDs,
+  truncation, missing correlations, bounded retries, immutable raw artifacts,
+  rate allocation, and incomplete scenario inputs.
+
+Acceptance policy:
+
+- Default minimum Loki and Tempo correlation coverage is 100% per phase.
+- Truncation is rejected by default and is always reported when enabled.
+- Collection attempts are bounded at three by default and also constrained by
+  the ingestion wait deadline.
+- `dataset_eligible` requires complete scenario phase boundaries, complete
+  accepted telemetry for every phase, and no missing raw signal directory.
+
+Not performed by design:
+
+- Existing raw artifacts were not modified, no live experiments or containers
+  were run, no host dependencies were installed, and no commits or pushes were
+  made.
+
+Known limitations:
+
+- The collector can only retrieve trace IDs exposed by correlated Loki bodies
+  (or the bounded Tempo search fallback); telemetry absent from both APIs is
+  reported as missing rather than reconstructed.
+- Recollection attempts are stored separately and require an explicit resume
+  invocation; they do not automatically replace a canonical ineligible record.
+- Workload-rate balancing is a deterministic allocation audit, not a guarantee
+  that realized request counts are equal when the host or downstream services
+  are saturated.
+
+## Checkpoint 1.7.3 — Telemetry refinement
+
+Implemented after the read-only qualification audit:
+
+- Added `clinweave.correlation_id` to active FastAPI server spans while
+  preserving the existing HTTP correlation header propagation and optional
+  telemetry behavior.
+- Made Tempo discovery independent of Loki using the pinned Tempo 2.6
+  `/api/search` TraceQL span-attribute query. Loki-derived trace IDs remain a
+  bounded compatibility supplement.
+- Added configurable telemetry-only query padding (`--query-padding-seconds`,
+  default 15 seconds). Original phase boundaries and phase-assigned
+  correlation IDs remain authoritative for analytical isolation.
+- Added per-modality coverage, independent Tempo discovery failures, padded
+  query boundaries, and strict missing-ID reporting to collection metadata.
+- Added bounded SDK batching/export timeouts and bounded Collector sending
+  queues/retry windows for Tempo and Loki.
+- Added regression tests for independent Tempo discovery, partial Loki results,
+  span correlation attachment, and telemetry-only query padding.
+
+Not performed by design:
+
+- Existing raw artifacts were not modified.
+- Graph window construction and campaign rate allocation were not changed.
+- No containers, campaigns, host installations, commits, or pushes were run.
+
+Compatibility note: Tempo 2.6's search API accepts the TraceQL form
+`{ span.clinweave.correlation_id = "<id>" }`; the implementation records
+search failures rather than treating an unsupported query as complete. The
+100% log-and-trace acceptance policy remains unchanged.
+
+## Checkpoint 1.7.3 — Graph integrity and workload allocation refinement
+
+Implemented:
+
+- Replaced scenario-wide graph cursor advancement with independent
+  phase-contained window construction.
+- Emit only complete windows. Residual phase durations and inter-phase gaps are
+  recorded in `graph_window_audit` and skipped without fabricated timestamps or
+  transition snapshots.
+- Restricted span, log and metric extraction to the selected phase and causal
+  analysis cutoff. Observed directed edges, isolated nodes, masks, provenance
+  and causal baseline-relative features remain unchanged.
+- Bumped the graph output schema to `1.7.3`; the builder now defaults to a new
+  `graph_dataset_1_7_3/` directory, preserving prior `1.7.2` outputs.
+- Replaced split-only rate assignment with seeded cyclic assignment per
+  service/fault stratum. Each five-repetition stratum contains 0.5, 1.0, 1.5
+  and 2.0 requests/second, with one deterministic duplicate; split totals stay
+  within one incident of each other per rate.
+- Existing campaign manifests are still loaded unchanged on resume. The new
+  allocation applies only when a new plan is created.
+- Added regression tests for phase containment, residual/gap auditing,
+  feature-label isolation, stable rate allocation, reproducibility and split
+  balance.
+
+Validation scope:
+
+- Existing raw telemetry and graph outputs were not modified.
+- No live campaigns, containers, installations, commits or pushes were run.
+
+## Checkpoint 1.7.3 — Phase timing correction
+
+Implemented the timing correction identified by the qualification audit:
+
+- `run_phase()` now uses monotonic deadlines and waits for early workload
+  completion instead of ending phases at the last scheduled request.
+- Request count, seeded workflow selection, concurrency and scheduling remain
+  unchanged; no extra requests are generated solely to fill time.
+- Phase observations record configured duration, monotonic elapsed duration,
+  deviation, workload activity bounds, deadline wait, overrun and explicit
+  invalid-phase errors.
+- Slow in-flight requests are allowed to complete before the next phase. A
+  configurable bounded overrun threshold marks the phase invalid when exceeded.
+- Fault activation receives a bounded expiration safety margin, while explicit
+  cleanup remains in `finally` and automatic container-local expiration remains
+  independent.
+- Graph snapshot cutoffs are clamped to each snapshot's own window end, rather
+  than only to the enclosing phase end.
+- Existing raw artifacts and campaign manifests were not modified.
+
+Validation was limited to local automated tests. No containers, live campaigns,
+installations, commits or pushes were run.
+
+## Checkpoint 1.7.3 — Final qualification audit and trace deduplication
+
+The five-incident qualification artifacts were audited without modification.
+All 1,080 workflow correlation IDs had unique request observations, complete
+log/trace coverage, verified fault activation and cleanup, and matching raw
+artifact hashes. Auth-intermittent-r04 and pharmacy-latency-r03 each produced
+eight, rather than nine, 20-second snapshots because their recovery phases had
+UTC durations of 59.992290 seconds and 59.999646 seconds respectively. Their
+recorded monotonic durations were 60.000 seconds, so the graph builder's
+phase-contained floor was correct; the small discrepancy is between the
+monotonic deadline clock and separately sampled UTC wall time, not a reason to
+fabricate a third window.
+
+The reported 1,153 Tempo payloads included 73 duplicate payloads: equivalent
+31- and 32-character hexadecimal trace-ID representations with identical
+responses. Collection and graph loading now canonicalize hexadecimal trace IDs
+and deduplicate them, while retaining the raw payloads and reporting duplicate
+counts. Regression tests cover both collection and graph extraction. Existing
+qualification raw artifacts and graph outputs were not rewritten; affected
+graph outputs must be rebuilt into a new directory before use.
+
+No live services, campaigns, installations, commits or pushes were run for
+this audit.
+
+## Checkpoint 1.7.3 — UTC phase-duration guard
+
+Added a minimal timing refinement to `run_phase()`. A phase must now satisfy
+both its monotonic deadline and its recorded UTC elapsed duration. When the
+monotonic deadline is reached but the UTC clock is marginally behind, the
+runner waits on real time until both clocks meet the configured duration. This
+UTC guard is capped by `max_phase_overrun_seconds`; if the UTC duration remains
+short, the phase is explicitly marked invalid with no fabricated timestamp.
+
+Phase observations now record `actual_elapsed_utc_seconds`,
+`utc_duration_deviation_seconds`, and `utc_guard_wait_seconds`. Deterministic
+request scheduling, request counts, fault TTL margins, cleanup behavior and
+canonical Tempo trace-ID deduplication are unchanged. Added regression tests
+cover a small UTC discrepancy and an unresolvable UTC shortfall.
+
+No historical artifacts, containers, live campaigns, installations, commits or
+pushes were modified or run.

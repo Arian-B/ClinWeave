@@ -6,7 +6,11 @@ Failure prediction, forecasting, and anomaly detection are outside the core rese
 
 ## Current status
 
-Checkpoint 1.6 adds offline temporal dependency graph construction and leakage-safe feature engineering over the Checkpoint 1.5 pilot artifacts. ML training and PyTorch Geometric conversion remain unimplemented.
+Checkpoint 1.7 adds a planned balanced research campaign over the existing
+synthetic testbed. The campaign planner defines 105 incidents, deterministic
+incident-level splits, resumable bounded execution, and execution/telemetry
+quality audits. ML training and PyTorch Geometric conversion remain
+unimplemented.
 
 ## Local development
 
@@ -102,13 +106,43 @@ python scripts/run_scenario.py `
   --dry-run
 ```
 
-The scenario runner writes `artifacts/scenarios/<timestamp-id>/ground_truth/incident_manifest.json` and `observations/workflow_results.json`. Ground-truth fault labels remain separate from telemetry and observed workflow results. The runner clears the container-local fault configuration in a `finally` block and the service automatically expires stale configurations.
+The scenario runner writes `artifacts/scenarios/<timestamp-id>/ground_truth/incident_manifest.json` and `observations/workflow_results.json`. Ground-truth fault labels remain separate from telemetry and observed workflow results. Each phase uses a monotonic deadline: early workload completion waits until the configured duration, while slow requests are allowed to finish and are marked invalid when the bounded overrun limit is exceeded. Phase observations record configured versus actual elapsed duration, workload activity bounds, deadline waiting and scheduling deviation. The runner clears the container-local fault configuration in a `finally` block and the service automatically expires stale configurations.
+
+The default fault-control TTL is the intended fault-active duration plus a bounded
+2-second expiration safety margin. Override the safety margin or invalid-phase
+overrun threshold explicitly when needed:
+
+```powershell
+python scripts/run_scenario.py `
+  --target-service lab `
+  --fault-type http_503 `
+  --severity 1.0 `
+  --baseline-seconds 60 `
+  --fault-seconds 60 `
+  --recovery-seconds 60 `
+  --request-rate 1 `
+  --seed 42 `
+  --max-phase-overrun-seconds 5 `
+  --fault-expiration-safety-margin-seconds 2
+```
+
+Existing artifacts and campaign manifests are never rewritten by this timing
+correction; it applies only to newly executed scenarios.
 
 Trace verification in `scripts/smoke_observability.py` loads `expected_dependency_manifest.json` only as evaluation ground truth, fetches actual Tempo traces, and verifies parent-child CLIENT→SERVER span relationships for every expected dependency edge.
 
 ## Dataset collection
 
 `scripts/collect_dataset.py` runs incidents sequentially, records actual UTC phase boundaries and fault-control timestamps from each scenario, and collects telemetry over those recorded windows. Workflow correlation IDs are deterministic within a run scope and unique across runs. Collection waits only for the configured bounded ingestion period; missing metrics, logs, traces, query failures, and incomplete traces are recorded as data-quality issues rather than fabricated.
+
+Telemetry collection adds a bounded telemetry-only padding interval with
+`--query-padding-seconds` (15 seconds by default). It preserves the original
+phase boundaries for analytical use, filters Loki and Tempo results to the
+phase's assigned correlation IDs, and records the padded query range in phase
+metadata. Tempo discovery is independent of Loki: the collector searches the
+pinned Tempo 2.6 API using the `clinweave.correlation_id` span attribute and
+uses Loki-derived trace IDs only as a compatibility supplement. Complete
+request-level log and trace coverage remains mandatory for dataset eligibility.
 
 Dry-run a small pilot plan without starting scenarios:
 
@@ -143,10 +177,116 @@ Resume incomplete incidents without duplicating completed ones:
 python scripts/collect_dataset.py --campaign-id pilot-001 --pilot --resume
 ```
 
+## Balanced research campaign
+
+Checkpoint 1.7 defines seven target services × three controlled fault types ×
+five independent repetitions (105 incidents). Repetitions 1–3 are training,
+repetition 4 is validation, and repetition 5 is testing for every
+service/fault stratum. The execution order, workload rate, fault severity,
+scenario seed, run-scoped correlation ID, and split assignment are deterministic
+from `--campaign-id` and `--seed`. Pilot artifacts are explicitly excluded from
+the campaign split manifest.
+
+Plan the first bounded batch without starting Docker:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\collect_dataset.py `
+  --full-campaign `
+  --campaign-purpose qualification `
+  --campaign-id checkpoint-1-7-2-qualification `
+  --seed 20270107 `
+  --batch-size 5 `
+  --baseline-seconds 60 `
+  --fault-seconds 60 `
+  --recovery-seconds 60 `
+  --dry-run
+```
+
+After the testbed is already running, execute a bounded batch:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\collect_dataset.py `
+  --full-campaign `
+  --campaign-purpose qualification `
+  --campaign-id checkpoint-1-7-2-qualification `
+  --seed 20270107 `
+  --batch-size 5 `
+  --baseline-seconds 60 `
+  --fault-seconds 60 `
+  --recovery-seconds 60
+```
+
+Resume the next bounded batch:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\collect_dataset.py `
+  --full-campaign `
+  --campaign-purpose qualification `
+  --campaign-id checkpoint-1-7-2-qualification `
+  --seed 20270107 `
+  --batch-size 5 `
+  --resume
+```
+
+The full resumable campaign uses the same command without `--batch-size` (105
+is the default). It writes `campaign_manifest.json`,
+`experiment_split_manifest.json`, and `campaign_summary.json` alongside the
+existing per-incident raw/observation/ground-truth/metadata directories.
+Interrupted runs preserve completed artifacts and can be resumed. Scenario
+execution failures, verified fault timestamps, workload counts, and per-phase
+telemetry coverage remain campaign audit metadata, not model features.
+
 Use `--ingestion-wait-seconds` and `--poll-interval-seconds` to control bounded
 collection polling. The output schema is documented in `docs/dataset-schema.md`.
-No full campaign is generated by this checkpoint, and the collector does not
-train models or extract analytical features.
+The campaign runner does not train models or extract analytical features.
+
+## Telemetry reliability and qualification policy
+
+Checkpoint 1.7.2 separates scenario execution completion from telemetry quality
+and final dataset eligibility. The default policy requires complete per-phase
+Loki/Tempo correlation coverage, rejects explicit query truncation, and stops
+after a bounded number of collection attempts. Partial telemetry remains raw
+and is reported. `--recollect-partial` performs a new telemetry collection for
+an already completed execution under `recollections/`; it does not rerun the
+incident or overwrite canonical raw files. Checkpoint 1.7 is qualification-only.
+
+Run a fresh five-incident qualification batch (with the testbed already
+running) using a distinct campaign ID:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/collect_dataset.py `
+  --full-campaign `
+  --campaign-purpose qualification `
+  --campaign-id checkpoint-1-7-2-qualification `
+  --seed 20270107 `
+  --batch-size 5 `
+  --baseline-seconds 60 `
+  --fault-seconds 60 `
+  --recovery-seconds 60
+```
+
+Resume that batch without rerunning completed executions:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/collect_dataset.py `
+  --full-campaign `
+  --campaign-purpose qualification `
+  --campaign-id checkpoint-1-7-2-qualification `
+  --seed 20270107 `
+  --batch-size 5 `
+  --resume
+```
+
+Use a new ID for the final campaign; never reuse `checkpoint-1-7`:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/collect_dataset.py `
+  --full-campaign `
+  --campaign-purpose final `
+  --campaign-id final-20270107 `
+  --seed 20270107 `
+  --batch-size 5
+```
 
 ## Offline graph dataset construction
 
@@ -158,15 +298,15 @@ The static expected dependency manifest is not used to fill missing edges.
 ```powershell
 .\.venv\Scripts\python.exe scripts\build_graph_dataset.py `
   --input artifacts\datasets\pilot-001 `
-  --output artifacts\datasets\pilot-001\graph_dataset_1_6 `
-  --window-seconds 10
+  --output artifacts\datasets\pilot-001\graph_dataset_1_7_3 `
+  --window-seconds 20
 ```
 
 Audit only the generated quality reports by inspecting:
 
 ```powershell
-Get-Content artifacts\datasets\pilot-001\graph_dataset_1_6\quality_summary.json
-Get-ChildItem artifacts\datasets\pilot-001\graph_dataset_1_6\scenarios\*\quality\data_quality.json
+Get-Content artifacts\datasets\pilot-001\graph_dataset_1_7_3\quality_summary.json
+Get-ChildItem artifacts\datasets\pilot-001\graph_dataset_1_7_3\scenarios\*\quality\data_quality.json
 ```
 
 Features use only observations available in each timestamp window and prior
@@ -174,3 +314,13 @@ baseline observations. Fault labels, target services, phase names, scenario
 configuration, and run IDs are stored separately or used only for audit and
 supervision. See `docs/dataset-schema.md` for the output contract and feature
 definitions.
+
+The collector and graph loader canonicalize Tempo hexadecimal trace IDs before
+deduplication. Equivalent IDs differing only by leading zeroes are counted as
+one trace; raw telemetry is preserved and duplicate counts remain available in
+collection quality metadata.
+
+Scenario phases require both monotonic and recorded UTC elapsed durations to
+meet their configured length. A bounded real-time UTC guard handles small clock
+discrepancies; phases that remain short after the permitted overrun are marked
+invalid rather than receiving artificial timestamps.

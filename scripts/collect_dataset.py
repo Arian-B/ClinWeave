@@ -21,12 +21,20 @@ if str(PROJECT_ROOT) not in sys.path:
 from scripts.dataset_collection import (
     DEFAULT_INGESTION_WAIT_SECONDS,
     DEFAULT_LOKI_URL,
+    DEFAULT_MAX_COLLECTION_ATTEMPTS,
+    DEFAULT_MAX_CORRELATION_IDS,
+    DEFAULT_MAX_TRACE_IDS,
+    DEFAULT_MIN_LOG_COVERAGE,
+    DEFAULT_MIN_TRACE_COVERAGE,
     DEFAULT_POLL_INTERVAL_SECONDS,
     DEFAULT_PROMETHEUS_URL,
+    DEFAULT_QUERY_PADDING_SECONDS,
+    DEFAULT_TEMPO_BATCH_SIZE,
     DEFAULT_TEMPO_URL,
     collect_phase,
     write_phase_collection,
 )
+from scripts.balanced_campaign import artifact_execution_complete, execute_campaign
 from services.simulated.common.faults import validate_fault
 
 
@@ -44,7 +52,15 @@ def utc_timestamp() -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--campaign-id", default=None, help="stable campaign ID used for resume")
+    parser.add_argument(
+        "--campaign-purpose",
+        choices=("qualification", "final"),
+        default="final",
+        help="qualification keeps outputs out of final evaluation; final requires a fresh campaign ID",
+    )
     parser.add_argument("--pilot", action="store_true", help="run the three-scenario pilot campaign")
+    parser.add_argument("--full-campaign", action="store_true", help="run or plan the Checkpoint 1.7 balanced 105-incident matrix")
+    parser.add_argument("--batch-size", type=int, default=105, help="maximum number of pending balanced incidents to execute in this invocation")
     parser.add_argument("--runs", type=int, default=1, help="number of repeated scenarios when --pilot is not used")
     parser.add_argument("--target-service", default="lab", choices=("gateway", "auth", "ehr", "lab", "pharmacy", "billing", "records-store"))
     parser.add_argument("--fault-type", default="http_503", choices=("latency", "http_503", "intermittent"))
@@ -65,7 +81,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--query-timeout-seconds", type=float, default=5.0)
     parser.add_argument("--ingestion-wait-seconds", type=float, default=DEFAULT_INGESTION_WAIT_SECONDS)
     parser.add_argument("--poll-interval-seconds", type=float, default=DEFAULT_POLL_INTERVAL_SECONDS)
+    parser.add_argument("--max-collection-attempts", type=int, default=DEFAULT_MAX_COLLECTION_ATTEMPTS)
+    parser.add_argument("--max-trace-ids", type=int, default=DEFAULT_MAX_TRACE_IDS)
+    parser.add_argument("--tempo-batch-size", type=int, default=DEFAULT_TEMPO_BATCH_SIZE)
+    parser.add_argument("--max-correlation-ids", type=int, default=DEFAULT_MAX_CORRELATION_IDS)
+    parser.add_argument(
+        "--query-padding-seconds",
+        type=float,
+        default=DEFAULT_QUERY_PADDING_SECONDS,
+        help="bounded telemetry-only padding before and after each recorded phase",
+    )
+    parser.add_argument("--min-log-coverage", type=float, default=DEFAULT_MIN_LOG_COVERAGE)
+    parser.add_argument("--min-trace-coverage", type=float, default=DEFAULT_MIN_TRACE_COVERAGE)
+    parser.add_argument("--allow-telemetry-truncation", action="store_true")
     parser.add_argument("--resume", action="store_true", help="resume incomplete scenarios and skip completed ones")
+    parser.add_argument(
+        "--recollect-partial",
+        action="store_true",
+        help="collect telemetry again for completed executions with ineligible telemetry; never reruns the scenario",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print the planned sequential campaign without executing it")
     return parser
 
@@ -138,9 +172,27 @@ def write_sanitized_observations(incident_dir: Path, payload: dict[str, Any]) ->
     (directory / "workflow_observations.json").write_text(json.dumps(output, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def collect_incident(args: argparse.Namespace, incident_dir: Path) -> dict[str, Any]:
+def _execution_status(payload: dict[str, Any]) -> str:
+    phases = payload.get("phases", [])
+    names = {phase.get("phase") for phase in phases}
+    required = {"baseline", "fault-active", "recovery"}
+    complete_boundaries = all(phase.get("started_at_utc") and phase.get("ended_at_utc") for phase in phases)
+    return "complete" if required.issubset(names) and complete_boundaries else "incomplete"
+
+
+def collect_incident(
+    args: argparse.Namespace,
+    incident_dir: Path,
+    *,
+    recollect: bool = False,
+) -> dict[str, Any]:
     payload, _ = load_observations(incident_dir)
     write_sanitized_observations(incident_dir, payload)
+    destination_dir = incident_dir
+    attempt_id = None
+    if recollect:
+        attempt_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}-{uuid.uuid4().hex[:8]}"
+        destination_dir = incident_dir / "recollections" / attempt_id
     overall_quality: list[dict[str, Any]] = []
     with httpx.Client(timeout=args.query_timeout_seconds) as client:
         for phase in payload.get("phases", []):
@@ -156,15 +208,38 @@ def collect_incident(args: argparse.Namespace, incident_dir: Path) -> dict[str, 
                 loki_url=args.loki_url,
                 ingestion_wait_seconds=args.ingestion_wait_seconds,
                 poll_interval_seconds=args.poll_interval_seconds,
+                max_attempts=args.max_collection_attempts,
+                max_trace_ids=args.max_trace_ids,
+                tempo_batch_size=args.tempo_batch_size,
+                max_correlation_ids=args.max_correlation_ids,
+                query_padding_seconds=args.query_padding_seconds,
+                min_log_coverage=args.min_log_coverage,
+                min_trace_coverage=args.min_trace_coverage,
+                allow_truncation=args.allow_telemetry_truncation,
             )
-            write_phase_collection(incident_dir, phase, phase.get("results", []), raw, metadata)
+            write_phase_collection(incident_dir, phase, phase.get("results", []), raw, metadata, destination_dir=destination_dir)
             overall_quality.append({"phase": phase.get("phase"), **metadata["quality"]})
-    status = "complete" if overall_quality and all(item["status"] == "complete" for item in overall_quality) else "partial"
+    execution_status = _execution_status(payload)
+    telemetry_quality_status = "complete" if overall_quality and all(item["status"] == "complete" for item in overall_quality) else "partial"
+    dataset_eligible = execution_status == "complete" and telemetry_quality_status == "complete"
+    eligibility_reasons = []
+    if execution_status != "complete":
+        eligibility_reasons.append("scenario execution is incomplete")
+    if telemetry_quality_status != "complete":
+        eligibility_reasons.append("telemetry quality acceptance criteria were not met")
     metadata = {
-        "schema_version": "1.0",
+        "schema_version": "1.7.2",
         "scenario_id": incident_dir.name,
         "collected_at_utc": utc_timestamp(),
-        "status": status,
+        # ``status`` remains a compatibility alias. New callers must use the
+        # separate execution, telemetry, and dataset fields below.
+        "status": "complete" if dataset_eligible else "partial",
+        "execution_status": execution_status,
+        "telemetry_quality_status": telemetry_quality_status,
+        "dataset_eligible": dataset_eligible,
+        "dataset_eligibility_reasons": eligibility_reasons,
+        "recollection": recollect,
+        "recollection_id": attempt_id,
         "telemetry_endpoints": {
             "prometheus": args.prometheus_url,
             "tempo": args.tempo_url,
@@ -173,16 +248,47 @@ def collect_incident(args: argparse.Namespace, incident_dir: Path) -> dict[str, 
         "phases": overall_quality,
         "ground_truth_location": "../ground_truth/incident_manifest.json",
         "feature_extraction": "not implemented; raw telemetry must not be treated as analytical features",
+        "acceptance_policy": {
+            "min_log_coverage": args.min_log_coverage,
+            "min_trace_coverage": args.min_trace_coverage,
+            "allow_telemetry_truncation": args.allow_telemetry_truncation,
+            "max_collection_attempts": args.max_collection_attempts,
+        },
     }
-    metadata_dir = incident_dir / "metadata"
+    metadata_dir = destination_dir / "metadata"
     metadata_dir.mkdir(parents=True, exist_ok=True)
     (metadata_dir / "collection_metadata.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    (metadata_dir / "data_quality.json").write_text(json.dumps({"schema_version": "1.0", "status": status, "phases": overall_quality}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (metadata_dir / "data_quality.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.7.2",
+                "status": telemetry_quality_status,
+                "execution_status": execution_status,
+                "dataset_eligible": dataset_eligible,
+                "phases": overall_quality,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    if recollect:
+        root_metadata_dir = incident_dir / "metadata" / "recollections"
+        root_metadata_dir.mkdir(parents=True, exist_ok=True)
+        (root_metadata_dir / f"{attempt_id}.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return metadata
 
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.full_campaign:
+        if args.pilot:
+            raise ValueError("--pilot and --full-campaign cannot be combined")
+        if args.batch_size < 1:
+            raise ValueError("--batch-size must be positive")
+        args.campaign_id = args.campaign_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        return execute_campaign(args, collect_incident)
     if args.runs < 1:
         raise ValueError("--runs must be positive")
     if args.ingestion_wait_seconds < 0 or args.poll_interval_seconds <= 0:
@@ -225,6 +331,10 @@ def main() -> int:
         existing_metadata = incident_dir / "metadata" / "collection_metadata.json"
         if existing_metadata.exists() and json.loads(existing_metadata.read_text(encoding="utf-8")).get("status") == "complete":
             print(f"SKIP completed scenario: {item['scenario_id']}")
+            continue
+        if args.resume and artifact_execution_complete(incident_dir):
+            print(f"RECOLLECT telemetry for completed execution: {item['scenario_id']}")
+            collect_incident(args, incident_dir, recollect=True)
             continue
         print(f"RUN scenario sequentially: {item['scenario_id']}")
         subprocess.run(scenario_command(args, item, campaign_dir), check=True)

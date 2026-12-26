@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 
-from clinweave.graph.dataset import build_snapshot, build_snapshots, feature_schema
-from clinweave.graph.telemetry import audit_phase, counter_delta, extract_trace_edges, iter_trace_spans
+from clinweave.graph.dataset import _build_snapshots_with_audit, build_snapshot, build_snapshots, feature_schema
+from clinweave.graph.telemetry import audit_phase, counter_delta, extract_trace_edges, iter_trace_spans, parse_utc
 
 
 def _span(span_id: str, kind: str, parent: str = "", start: int = 10, status: int = 200) -> dict:
@@ -59,6 +59,37 @@ def test_cross_trace_parent_ids_do_not_create_edges() -> None:
     _, edges = extract_trace_edges([client_trace, server_trace])
 
     assert edges == []
+
+
+def test_graph_loading_deduplicates_trace_ids_with_missing_leading_zero() -> None:
+    short_id = "1234567890abcdef1234567890abcde"
+    full_id = "0" + short_id
+    client = _span("client", "SPAN_KIND_CLIENT", start=1)
+    client["service"] = "gateway"
+    server = _span("server", "SPAN_KIND_SERVER", parent="client", start=1)
+    server["service"] = "auth"
+    incident = {
+        "phases": [{
+            "name": "baseline",
+            "start": 0.0,
+            "end": 20.0,
+            "observations": [],
+            "prometheus": {"data": {"result": []}},
+            "tempo": {
+                "traces": [
+                    _trace(short_id, [client, server]),
+                    _trace(full_id, [client, server]),
+                ]
+            },
+            "loki": {"queries": []},
+        }]
+    }
+
+    snapshot = build_snapshot(incident, [], {"gateway", "auth"}, 0.0, 10.0)
+    auth = next(node for node in snapshot["graph"]["nodes"] if node["id"] == "auth")
+
+    assert auth["features"]["trace_count"] == 1.0
+    assert auth["features"]["span_count"] == 1.0
 
 
 def test_timestamp_window_is_half_open() -> None:
@@ -182,9 +213,17 @@ def test_injected_error_counter_produces_status_supported_error_rate() -> None:
     assert node["feature_provenance"]["error_rate"] == "prometheus_error_counter_delta"
 
 
-def test_sparse_counter_sample_just_after_window_boundary_is_aligned() -> None:
+def test_sparse_counter_sample_after_window_boundary_is_excluded() -> None:
     incident = _metric_incident([(0, 10), (10.001, 14)])
     node = build_snapshot(incident, [], {"auth"}, 0.0, 10.0)["graph"]["nodes"][0]
+    assert node["features"]["request_rate"] is None
+    assert node["feature_mask"]["request_rate"] is False
+
+
+def test_counter_alignment_uses_samples_at_or_before_snapshot_cutoff() -> None:
+    incident = _metric_incident([(0, 10), (10.0, 14)])
+    node = build_snapshot(incident, [], {"auth"}, 0.0, 10.0)["graph"]["nodes"][0]
+
     assert node["features"]["request_rate"] == 0.4
     assert node["feature_mask"]["request_rate"] is True
 
@@ -209,3 +248,95 @@ def test_baseline_relative_features_are_causal() -> None:
     snapshots = build_snapshots(incident, window_seconds=10.0)
     assert snapshots[0]["graph"]["nodes"][0]["features"]["baseline_delta_request_rate"] is None
     assert snapshots[1]["graph"]["nodes"][0]["features"]["baseline_delta_request_rate"] is not None
+
+
+def test_counter_alignment_respects_explicit_analysis_cutoff() -> None:
+    incident = _metric_incident([(0, 10), (10.001, 14)], end=20.0)
+    snapshot = build_snapshot(incident, [], {"auth"}, 0.0, 10.0, analysis_cutoff=10.0)
+    node = snapshot["graph"]["nodes"][0]
+
+    assert node["features"]["request_rate"] is None
+    assert node["feature_mask"]["request_rate"] is False
+
+
+def test_snapshot_default_cutoff_is_its_window_end() -> None:
+    incident = _metric_incident([(0, 10), (10.001, 14), (20, 30)], end=30.0)
+    snapshot = build_snapshot(incident, [], {"auth"}, 0.0, 10.0, analysis_cutoff=30.0)
+    node = snapshot["graph"]["nodes"][0]
+
+    assert node["features"]["request_rate"] is None
+    assert node["feature_mask"]["request_rate"] is False
+    assert snapshot["metadata"]["analysis_cutoff_utc"].startswith("1970-01-01T00:00:10")
+
+
+def test_counter_alignment_does_not_consume_a_later_phase() -> None:
+    result = {
+        "metric": {"__name__": "clinweave_http_requests_total", "service": "auth", "route": "/x", "status": "200"},
+        "values": [["0", "10"], ["10.001", "100"]],
+    }
+    incident = {
+        "phases": [
+            {"name": "baseline", "start": 0.0, "end": 10.0, "observations": [], "prometheus": {"data": {"result": [result]}}, "tempo": {"traces": []}, "loki": {"queries": []}},
+            {"name": "fault-active", "start": 10.001, "end": 20.0, "observations": [], "prometheus": {"data": {"result": [result]}}, "tempo": {"traces": []}, "loki": {"queries": []}},
+        ]
+    }
+    snapshot = build_snapshot(incident, [], {"auth"}, 0.0, 10.0)
+    node = snapshot["graph"]["nodes"][0]
+
+    assert node["features"]["request_rate"] is None
+    assert node["feature_mask"]["request_rate"] is False
+
+
+def test_graph_windows_are_phase_contained_and_residuals_are_audited() -> None:
+    incident = {
+        "phases": [
+            {"name": "baseline", "start": 0.0, "end": 59.5, "observations": [], "prometheus": {"data": {"result": []}}, "tempo": {"traces": []}, "loki": {"queries": []}},
+            {"name": "fault-active", "start": 60.25, "end": 119.75, "observations": [], "prometheus": {"data": {"result": []}}, "tempo": {"traces": []}, "loki": {"queries": []}},
+            {"name": "recovery", "start": 120.0, "end": 180.0, "observations": [], "prometheus": {"data": {"result": []}}, "tempo": {"traces": []}, "loki": {"queries": []}},
+        ]
+    }
+
+    snapshots, audit = _build_snapshots_with_audit(incident, window_seconds=20.0)
+
+    assert len(snapshots) == 7
+    assert all(snapshot["metadata"]["phase"] in {"baseline", "fault-active", "recovery"} for snapshot in snapshots)
+    assert all(snapshot["metadata"]["phase"] is not None for snapshot in snapshots)
+    assert all(
+        parse_utc(snapshot["window_end_utc"]).timestamp() <= next(
+            phase["end"] for phase in incident["phases"] if phase["name"] == snapshot["metadata"]["phase"]
+        )
+        for snapshot in snapshots
+    )
+    assert audit["phase_none_snapshot_count"] == 0
+    assert audit["incomplete_windows_skipped"] == 2
+    assert len(audit["transition_intervals"]) == 2
+    assert audit["phases"][0]["residual_seconds"] == 19.5
+
+
+def test_valid_sixty_second_phase_produces_three_complete_windows() -> None:
+    incident = {
+        "phases": [{
+            "name": "baseline",
+            "start": 0.0,
+            "end": 60.0,
+            "observations": [],
+            "prometheus": {"data": {"result": []}},
+            "tempo": {"traces": []},
+            "loki": {"queries": []},
+        }]
+    }
+
+    snapshots, audit = _build_snapshots_with_audit(incident, window_seconds=20.0)
+
+    assert len(snapshots) == 3
+    assert audit["phases"][0]["full_window_count"] == 3
+    assert audit["phases"][0]["residual_seconds"] == 0.0
+
+
+def test_graph_snapshot_features_do_not_contain_ground_truth_fields() -> None:
+    snapshot = build_snapshot(_metric_incident([(0, 10), (10, 15)]), [], {"auth"}, 0.0, 10.0)
+    forbidden = {"target_service", "fault_type", "severity", "phase", "scenario_id", "run_id"}
+    for node in snapshot["graph"]["nodes"]:
+        assert forbidden.isdisjoint(node["features"])
+        assert forbidden.isdisjoint(node["feature_mask"])
+        assert forbidden.isdisjoint(node["feature_provenance"])

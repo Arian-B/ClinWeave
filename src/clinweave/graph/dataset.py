@@ -35,6 +35,7 @@ NODE_FEATURES = (
     "log_error_frequency",
 )
 EDGE_FEATURES = ("call_count", "latency_mean_ms", "failure_rate")
+GRAPH_DATASET_SCHEMA_VERSION = "1.7.3"
 
 
 def _window_contains(value: float | None, start: float, end: float) -> bool:
@@ -80,11 +81,15 @@ def _all_nodes(incident: dict[str, Any], spans: list[dict[str, Any]]) -> set[str
     return nodes
 
 
-def _logs_for_window(incident: dict[str, Any], start: float, end: float) -> list[dict[str, Any]]:
+def _logs_for_window(
+    incident: dict[str, Any], start: float, end: float, phase_name: str | None = None
+) -> list[dict[str, Any]]:
     from .telemetry import _log_entries
 
     entries: list[dict[str, Any]] = []
     for phase in incident["phases"]:
+        if phase_name is not None and phase["name"] != phase_name:
+            continue
         for entry in _log_entries(phase["loki"]):
             if _window_contains(entry["time"], start, end):
                 entries.append(entry)
@@ -127,12 +132,31 @@ def _aligned_counter_delta(samples: list[tuple[float, float]], start: float, end
 
 
 def _metric_deltas_with_metadata(
-    incident: dict[str, Any], start: float, end: float
+    incident: dict[str, Any],
+    start: float,
+    end: float,
+    *,
+    phase_name: str | None = None,
+    analysis_cutoff: float | None = None,
 ) -> tuple[dict[str, dict[str, float | None]], list[str], dict[str, dict[str, bool]]]:
+    if phase_name is None:
+        containing = [phase for phase in incident["phases"] if phase["start"] <= start < phase["end"]]
+        if containing:
+            phase_name = containing[0]["name"]
+        else:
+            prior = [phase for phase in incident["phases"] if phase["start"] <= start]
+            if prior:
+                phase_name = max(prior, key=lambda phase: phase["start"])["name"]
     values: dict[str, list[tuple[float, float]]] = {}
-    metric_descriptors: dict[str, dict[str, Any]] = {}
     resets: list[str] = []
     for phase in incident["phases"]:
+        # A snapshot may use a nearby sample after its end boundary to align
+        # an asynchronous export, but it must never borrow from a later phase.
+        if phase_name is not None and phase["name"] != phase_name:
+            continue
+        phase_cutoff = phase["end"]
+        if analysis_cutoff is not None:
+            phase_cutoff = min(phase_cutoff, analysis_cutoff)
         for result in phase["prometheus"].get("data", {}).get("result", []):
             metric = result.get("metric", {})
             name = str(metric.get("__name__", ""))
@@ -149,6 +173,8 @@ def _metric_deltas_with_metadata(
                 try:
                     sample_value = float(raw_sample[1])
                 except (TypeError, ValueError):
+                    continue
+                if sample_time is None or sample_time > phase_cutoff:
                     continue
                 samples.append((sample_time, sample_value))
             key = json.dumps(metric, sort_keys=True)
@@ -172,8 +198,17 @@ def _metric_deltas_with_metadata(
     return output, resets, metadata
 
 
-def _metric_deltas(incident: dict[str, Any], start: float, end: float) -> tuple[dict[str, dict[str, float | None]], list[str]]:
-    metrics, resets, _ = _metric_deltas_with_metadata(incident, start, end)
+def _metric_deltas(
+    incident: dict[str, Any],
+    start: float,
+    end: float,
+    *,
+    phase_name: str | None = None,
+    analysis_cutoff: float | None = None,
+) -> tuple[dict[str, dict[str, float | None]], list[str]]:
+    metrics, resets, _ = _metric_deltas_with_metadata(
+        incident, start, end, phase_name=phase_name, analysis_cutoff=analysis_cutoff
+    )
     return metrics, resets
 
 
@@ -250,10 +285,8 @@ def _node_features(
     log_statuses = [entry["body"].get("status") for entry in node_logs if isinstance(entry["body"].get("status"), int)]
     log_errors = [status for status in log_statuses if status >= 400]
     trace_ids = {span["trace_id"] for span in node_spans if span["trace_id"]}
-    if request_delta is not None:
-        metric_error_rate = (error_delta / request_delta) if request_delta > 0 and error_delta is not None else None
-        if metric_error_rate is None and error_delta == 0:
-            metric_error_rate = 0.0
+    if request_delta is not None and request_delta > 0:
+        metric_error_rate = (error_delta / request_delta) if error_delta is not None else None
         if metric_error_rate is None and metric_info.get("request_observed") and not metric_info.get("error_series_present"):
             metric_error_rate = 0.0
     else:
@@ -310,12 +343,47 @@ def build_snapshot(
     end: float,
     baseline_nodes: dict[str, dict[str, float]] | None = None,
     baseline_edges: dict[str, dict[str, float]] | None = None,
+    analysis_cutoff: float | None = None,
+    phase_name: str | None = None,
 ) -> dict[str, Any]:
-    window_spans = _spans_for_window(spans, start, end)
-    logs = _logs_for_window(incident, start, end)
-    metrics, resets, metric_metadata = _metric_deltas_with_metadata(incident, start, end)
-    trace_items = [item for phase in incident["phases"] for item in trace_items_from_raw(phase["tempo"])]
-    _, edge_records = extract_trace_edges(trace_items, start, end)
+    phase_name = phase_name or _phase_for_window(incident, start, end)
+    if phase_name is None:
+        raise ValueError("graph windows must be fully contained within one phase")
+    phase = next((item for item in incident["phases"] if item["name"] == phase_name), None)
+    if phase is None or start < phase["start"] or end > phase["end"] or end <= start:
+        raise ValueError(f"window is outside phase boundary: {phase_name}")
+    phase_trace_items = [item for item in trace_items_from_raw(phase["tempo"])]
+    phase_spans: list[dict[str, Any]] = []
+    for trace_item in phase_trace_items:
+        phase_spans.extend(iter_trace_spans(trace_item))
+    # ``spans`` remains a supported low-level caller input. Restrict it to the
+    # selected phase before applying the window so padded/raw data cannot leak
+    # into the feature calculation when callers provide a scenario-wide list.
+    if spans:
+        phase_spans = [
+            span
+            for span in spans
+            if span.get("start_seconds") is not None
+            and phase["start"] <= span["start_seconds"] < phase["end"]
+        ]
+    window_spans = _spans_for_window(phase_spans, start, end)
+    logs = _logs_for_window(incident, start, end, phase_name)
+    # The causal boundary belongs to this snapshot, not merely to its
+    # enclosing phase.  Callers may provide an earlier explicit cutoff, but a
+    # later cutoff is always clamped to the half-open window end.
+    if analysis_cutoff is None:
+        analysis_cutoff = end
+    else:
+        analysis_cutoff = min(analysis_cutoff, end)
+    analysis_cutoff = min(analysis_cutoff, phase["end"])
+    metrics, resets, metric_metadata = _metric_deltas_with_metadata(
+        incident,
+        start,
+        end,
+        phase_name=phase_name,
+        analysis_cutoff=analysis_cutoff,
+    )
+    _, edge_records = extract_trace_edges(phase_trace_items, start, end)
     grouped_edges: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for record in edge_records:
         grouped_edges.setdefault((record["source"], record["target"]), []).append(record)
@@ -342,22 +410,98 @@ def build_snapshot(
         "window_start_utc": datetime.fromtimestamp(start, timezone.utc).isoformat(),
         "window_end_utc": datetime.fromtimestamp(end, timezone.utc).isoformat(),
         "graph": {"nodes": nodes, "edges": edges, "edge_index": edge_index},
-        "metadata": {"phase": _phase_for_window(incident, start, end), "counter_resets": resets},
+        "metadata": {
+            "phase": phase_name,
+            "analysis_cutoff_utc": datetime.fromtimestamp(analysis_cutoff, timezone.utc).isoformat(),
+            "boundary_provenance": "offline_workflow_observation_artifacts",
+            "phase_labels_are_ground_truth_only": True,
+            "live_rca_phase_information": "not available; analysis_cutoff is the causal information boundary",
+            "counter_resets": resets,
+        },
     }
 
 
-def build_snapshots(incident: dict[str, Any], window_seconds: float = 10.0) -> list[dict[str, Any]]:
+def _phase_windows(
+    incident: dict[str, Any], window_seconds: float
+) -> tuple[list[tuple[str, float, float]], dict[str, Any]]:
+    phases = sorted(incident["phases"], key=lambda phase: phase["start"])
+    windows: list[tuple[str, float, float]] = []
+    phase_audit: list[dict[str, Any]] = []
+    transition_audit: list[dict[str, Any]] = []
+    previous_end: float | None = None
+    previous_name: str | None = None
+    for phase in phases:
+        name = str(phase["name"])
+        start = float(phase["start"])
+        end = float(phase["end"])
+        if end <= start:
+            raise ValueError(f"phase has non-positive duration: {name}")
+        if previous_end is not None:
+            if start < previous_end:
+                raise ValueError(f"phases overlap: {name}")
+            if start > previous_end:
+                transition_audit.append(
+                    {
+                        "from_phase": previous_name,
+                        "to_phase": name,
+                        "start_utc": datetime.fromtimestamp(previous_end, timezone.utc).isoformat(),
+                        "end_utc": datetime.fromtimestamp(start, timezone.utc).isoformat(),
+                        "duration_seconds": start - previous_end,
+                        "status": "skipped_transition_interval",
+                    }
+                )
+        duration = end - start
+        full_count = int(math.floor((duration + 1e-9) / window_seconds))
+        full_end = start + full_count * window_seconds
+        for index in range(full_count):
+            window_start = start + index * window_seconds
+            windows.append((name, window_start, window_start + window_seconds))
+        residual = max(0.0, end - full_end)
+        phase_audit.append(
+            {
+                "phase": name,
+                "start_utc": datetime.fromtimestamp(start, timezone.utc).isoformat(),
+                "end_utc": datetime.fromtimestamp(end, timezone.utc).isoformat(),
+                "duration_seconds": duration,
+                "full_window_count": full_count,
+                "residual_seconds": residual,
+                "residual_interval": (
+                    {
+                        "start_utc": datetime.fromtimestamp(full_end, timezone.utc).isoformat(),
+                        "end_utc": datetime.fromtimestamp(end, timezone.utc).isoformat(),
+                    }
+                    if residual > 0
+                    else None
+                ),
+                "residual_status": "skipped_incomplete_window" if residual > 0 else "none",
+            }
+        )
+        previous_end = end
+        previous_name = name
+    audit = {
+        "window_policy": "full_windows_contained_independently_within_each_phase",
+        "window_seconds": window_seconds,
+        "phases": phase_audit,
+        "transition_intervals": transition_audit,
+        "snapshot_count": len(windows),
+        "phase_none_snapshot_count": 0,
+        "incomplete_windows_skipped": sum(item["residual_status"] != "none" for item in phase_audit),
+    }
+    return windows, audit
+
+
+def _build_snapshots_with_audit(
+    incident: dict[str, Any], window_seconds: float = 10.0
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if window_seconds <= 0:
         raise ValueError("window_seconds must be positive")
-    start = min(phase["start"] for phase in incident["phases"])
-    end = max(phase["end"] for phase in incident["phases"])
+    phase_windows, window_audit = _phase_windows(incident, window_seconds)
     spans = _all_spans(incident)
     all_nodes = _all_nodes(incident, spans)
-    windows: list[dict[str, Any]] = []
-    cursor = start
-    while cursor < end:
-        windows.append(build_snapshot(incident, spans, all_nodes, cursor, min(cursor + window_seconds, end)))
-        cursor += window_seconds
+    windows = [
+        build_snapshot(incident, spans, all_nodes, start, end, phase_name=phase_name)
+        for phase_name, start, end in phase_windows
+    ]
     # Baseline summaries are updated only after a snapshot is emitted. This
     # prevents a baseline snapshot from observing later baseline windows.
     baseline_node_values: dict[str, dict[str, list[float]]] = {}
@@ -385,12 +529,19 @@ def build_snapshots(incident: dict[str, Any], window_seconds: float = 10.0) -> l
                 for name, value in edge["features"].items():
                     if not name.startswith("baseline_") and edge["feature_mask"].get(name) and value is not None:
                         baseline_edge_values.setdefault(key, {}).setdefault(name, []).append(float(value))
-    return windows
+    return windows, window_audit
+
+
+def build_snapshots(incident: dict[str, Any], window_seconds: float = 10.0) -> list[dict[str, Any]]:
+    """Build only full, phase-contained windows; residuals are audited and skipped."""
+    snapshots, _ = _build_snapshots_with_audit(incident, window_seconds)
+    return snapshots
 
 
 def feature_schema() -> dict[str, Any]:
     return {
-        "schema_version": "1.6",
+        "schema_version": GRAPH_DATASET_SCHEMA_VERSION,
+        "compatible_campaign_schema_versions": ["1.7", "1.7.2", "1.7.3"],
         "node_features": list(NODE_FEATURES),
         "edge_features": list(EDGE_FEATURES),
         "derived_baseline_features": "baseline_delta_<feature> and baseline_ratio_<feature>",
@@ -404,7 +555,8 @@ def feature_schema() -> dict[str, Any]:
             "unavailable": "not measured; feature value is null and mask is false",
         },
         "mask_field": "feature_mask",
-        "categorical_or_label_fields_excluded": ["phase", "target_service", "fault_type", "severity", "run_id", "scenario_id"],
+        "categorical_or_label_fields_excluded": ["phase", "target_service", "fault_type", "severity", "run_id", "scenario_id", "ground_truth_metadata"],
+        "graph_window_policy": "full 20-second windows are constructed independently inside actual phase boundaries; residuals and transition gaps are audited and skipped",
     }
 
 
@@ -435,7 +587,7 @@ def labels_for_incident(incident: dict[str, Any], snapshots: list[dict[str, Any]
 def build_incident_dataset(incident_dir: Path, output_dir: Path, window_seconds: float = 10.0) -> dict[str, Any]:
     incident = load_incident(incident_dir)
     audit = audit_incident(incident)
-    snapshots = build_snapshots(incident, window_seconds)
+    snapshots, window_audit = _build_snapshots_with_audit(incident, window_seconds)
     labels = labels_for_incident(incident, snapshots)
     snapshot_dir = output_dir / "snapshots"
     label_dir = output_dir / "labels"
@@ -444,9 +596,10 @@ def build_incident_dataset(incident_dir: Path, output_dir: Path, window_seconds:
         directory.mkdir(parents=True, exist_ok=True)
     for snapshot in snapshots:
         (snapshot_dir / f"{snapshot['snapshot_id']}.json").write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    (label_dir / "supervised_labels.json").write_text(json.dumps({"schema_version": "1.6", "labels": labels}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (label_dir / "supervised_labels.json").write_text(json.dumps({"schema_version": GRAPH_DATASET_SCHEMA_VERSION, "labels": labels}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    audit["graph_window_audit"] = window_audit
     (quality_dir / "data_quality.json").write_text(json.dumps(audit, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (output_dir / "feature_schema.json").write_text(json.dumps(feature_schema(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    manifest = {"schema_version": "1.6", "scenario_id": incident_dir.name, "snapshot_count": len(snapshots), "window_seconds": window_seconds, "quality_status": audit["status"]}
+    manifest = {"schema_version": GRAPH_DATASET_SCHEMA_VERSION, "scenario_id": incident_dir.name, "snapshot_count": len(snapshots), "window_seconds": window_seconds, "quality_status": audit["status"], "phase_boundary_provenance": "offline_workflow_observation_artifacts", "ground_truth_separate_from_features": True, "graph_window_audit": window_audit}
     (output_dir / "dataset_manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return {"manifest": manifest, "quality": audit, "snapshots": snapshots, "labels": labels}
