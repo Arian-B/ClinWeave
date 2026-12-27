@@ -6,12 +6,34 @@ Failure prediction, forecasting, and anomaly detection are outside the core rese
 
 ## Current status
 
-Checkpoint 2.1E adds a read-only final-campaign integrity gate and a
-dependency-free ML dataset preparation command. It validates the 105-incident
-campaign, builds causal 20/40/60-second samples, freezes training-baseline
-normalization statistics, and stores model arrays separately from labels.
-PyTorch/PyG adapters, ML package installation and model training remain
-unimplemented.
+Checkpoint 2.2A adds a dependency-free prepared-dataset reader, a unified RCA
+output/metric contract and versioned evaluation-result serialization. It
+preserves the 2.1E integrity gate, causal samples, training-baseline
+normalization and separate labels. PyTorch/PyG model adapters, ML package
+installation and model training remain unimplemented.
+
+## Checkpoint 2.2A — Unified ML evaluation framework
+
+`src/clinweave/ml/evaluation.py` provides a dependency-free prepared-dataset
+reader, canonical seven-service RCA score/ranking contract and shared metrics.
+The reader validates the frozen `2.1E-1` manifest, dimensions, masks, dynamic
+edges, chronology, labels and incident-level partition membership. Test data is
+not readable unless the caller explicitly passes `authorize_test=True`.
+
+Evaluation is performed separately for each of the 20, 40 and 60 second
+horizons. A call evaluates at most one derived sample per incident, so the 315
+derived samples cannot be mistaken for 315 independent incidents. Results
+include top-1/top-3, MRR, macro precision/recall/F1, a seven-by-seven confusion
+matrix and per-service metrics, with model identity, split, seed, configuration
+and dataset provenance serialized in a versioned JSON contract.
+
+The optional CPU ML environment is intentionally separate from healthcare
+service dependencies. The locally verified compatibility record is Torch
+2.15.0+cpu with PyTorch Geometric 2.8.1, NumPy 2.5.5, SciPy 1.18.1,
+scikit-learn 1.10.0 and XGBoost 3.5.0. The exact requirements are in
+`requirements-ml-cpu.txt`; its explicit PyTorch index is
+`https://download.pytorch.org/whl/cpu`. No ML packages are required to run the
+current dependency-free contract tests.
 
 ## Local development
 

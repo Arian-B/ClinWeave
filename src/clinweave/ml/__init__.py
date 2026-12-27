@@ -13,6 +13,24 @@ from .leakage_audit import LeakageAudit, LeakageIssue, audit_sample, audit_sampl
 from .normalization import FeatureStatistic, NormalizationFitError, NormalizationStats, fit_training_baseline_normalizer
 from .samples import CausalRCASample, SampleBuildReport, SampleMetadata, SampleQualityFailure, build_causal_samples
 from .split_loader import SplitManifestError, ValidatedSplitManifest, load_split_manifest
+from .evaluation import (
+    EVALUATION_SCHEMA_VERSION,
+    EvaluationContractError,
+    EvaluationMetrics,
+    EvaluationResult,
+    HORIZONS_SECONDS,
+    PreparedDatasetReader,
+    PreparedGraphStep,
+    PreparedLabel,
+    PreparedSample,
+    RCAOutput,
+    ServiceMetrics,
+    ServiceRanking,
+    TestDataAccessError,
+    evaluate_horizons,
+    evaluate_predictions,
+    rank_services,
+)
 
 __all__ = [
     "BASE_NODE_FEATURES",
@@ -44,4 +62,20 @@ __all__ = [
     "NormalizationFitError",
     "NormalizationStats",
     "fit_training_baseline_normalizer",
+    "EVALUATION_SCHEMA_VERSION",
+    "EvaluationContractError",
+    "EvaluationMetrics",
+    "EvaluationResult",
+    "HORIZONS_SECONDS",
+    "PreparedDatasetReader",
+    "PreparedGraphStep",
+    "PreparedLabel",
+    "PreparedSample",
+    "RCAOutput",
+    "ServiceMetrics",
+    "ServiceRanking",
+    "TestDataAccessError",
+    "evaluate_horizons",
+    "evaluate_predictions",
+    "rank_services",
 ]

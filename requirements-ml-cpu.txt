@@ -1,0 +1,11 @@
+# Optional, separate from healthcare-service dependencies.
+# The PyTorch CPU index is explicit so CUDA packages are not pulled into the
+# development environment accidentally.
+--index-url https://download.pytorch.org/whl/cpu
+--extra-index-url https://pypi.org/simple
+torch==2.15.0+cpu
+torch-geometric==2.8.1
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.10.0
+xgboost==3.5.0

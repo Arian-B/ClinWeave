@@ -255,6 +255,42 @@ the final conversion, install numerical/ML packages, create tensors, or train
 models. The scripts and tests use synthetic fixtures; the PowerShell commands
 in the README are the user-executed final validation/conversion sequence.
 
+## Checkpoint 2.2A — Unified evaluation framework
+
+`src/clinweave/ml/evaluation.py` is the single reader and evaluation boundary
+for the prepared `2.1E-1` dataset. `PreparedDatasetReader` validates the
+manifest, canonical inventory, feature dimensions, finite numeric values,
+boolean masks, dynamic edge indices, sample identity, chronology, analytical
+cutoffs, label alignment and incident-level partition membership. It returns
+immutable dependency-free records (`PreparedSample`, `PreparedGraphStep` and
+`PreparedLabel`); label and metadata fields are not part of graph input
+arrays. Dynamic edge sets, isolated nodes, observed-node masks and variable
+sequence lengths are retained exactly.
+
+Test access is an explicit boundary: `load("test")` raises unless the caller
+deliberately supplies `authorize_test=True`. This checkpoint does not load the
+actual test features or labels, train a model or compute test performance.
+Training and validation can be loaded for later model development, but every
+evaluation call is horizon-specific and rejects multiple derived samples from
+the same incident. Thus the three horizons are reported independently and
+incident counts remain visible alongside sample counts.
+
+`RCAOutput` requires seven finite scores in `inventory.py` order. Ranking sorts
+descending score and resolves exact ties by stable service index. The shared
+metrics contract reports top-1, top-3, mean reciprocal rank, macro precision,
+recall and F1, a seven-by-seven target/prediction confusion matrix and
+per-service support/TP/FP/FN metrics. `EvaluationResult` serializes these with
+model identity, split, horizon, seed, configuration, schema version and
+dataset provenance using deterministic JSON key ordering.
+
+The optional ML environment is isolated in `requirements-ml-cpu.txt` and does
+not alter the healthcare image. The recorded CPU-first compatibility set is
+`torch==2.15.0+cpu`, `torch-geometric==2.8.1`, `numpy==2.5.5`,
+`scipy==1.18.1`, `scikit-learn==1.10.0` and `xgboost==3.5.0`; the PyTorch CPU
+package index is `https://download.pytorch.org/whl/cpu`. PyTorch 2.16 is not
+used because it is incompatible with the locally verified PyG 2.8.1 setup.
+No package installation is performed by this checkpoint.
+
 ### Windows promotion and recovery
 
 Preparation serializes all files with closed `Path.write_text` handles before

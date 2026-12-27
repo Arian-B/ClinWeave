@@ -481,3 +481,24 @@ existing destinations, incomplete staging, and successful staging recovery.
 
 No final dataset artifacts were modified, and no dependencies, containers,
 experiments, commits or pushes were used.
+
+## Checkpoint 2.2A — Unified ML evaluation framework
+
+Added the dependency-free `src/clinweave/ml/evaluation.py` boundary for the
+prepared `2.1E-1` dataset. It validates prepared manifests, canonical service
+inventory, dimensions, masks, dynamic edges, chronology, causal cutoffs,
+sample identity, partition membership and separate label alignment. Test data
+requires explicit authorization and was not read during this checkpoint.
+
+Added canonical seven-score RCA outputs with deterministic inventory-order tie
+handling, horizon-specific incident-aware metrics, per-service metrics and
+versioned JSON evaluation-result serialization. Added synthetic regression
+tests for ranking, ties, malformed records, missing labels, partition/test
+access controls, metric correctness and serialization.
+
+Added `requirements-ml-cpu.txt` as a separate optional environment record for
+the locally verified CPU stack (`torch==2.15.0+cpu`, `torch-geometric==2.8.1`,
+`numpy==2.5.5`, `scipy==1.18.1`, `scikit-learn==1.10.0`,
+`xgboost==3.5.0`) with the explicit PyTorch CPU package index. Healthcare
+service dependencies and Docker configuration were unchanged. No packages,
+models, final test data, containers or experiments were used.
