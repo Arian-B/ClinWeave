@@ -31,6 +31,15 @@ from .evaluation import (
     evaluate_predictions,
     rank_services,
 )
+from .baselines import (
+    BASELINE_SCHEMA_VERSION,
+    GraphBaseline,
+    GraphBaselineConfig,
+    RandomBaseline,
+    StatisticalBaseline,
+    StatisticalBaselineConfig,
+    baseline_configuration,
+)
 
 __all__ = [
     "BASE_NODE_FEATURES",
@@ -78,4 +87,11 @@ __all__ = [
     "evaluate_horizons",
     "evaluate_predictions",
     "rank_services",
+    "BASELINE_SCHEMA_VERSION",
+    "GraphBaseline",
+    "GraphBaselineConfig",
+    "RandomBaseline",
+    "StatisticalBaseline",
+    "StatisticalBaselineConfig",
+    "baseline_configuration",
 ]

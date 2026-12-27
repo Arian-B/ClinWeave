@@ -482,6 +482,25 @@ existing destinations, incomplete staging, and successful staging recovery.
 No final dataset artifacts were modified, and no dependencies, containers,
 experiments, commits or pushes were used.
 
+## Checkpoint 2.2B — Statistical and graph RCA baselines
+
+Added `src/clinweave/ml/baselines.py` with deterministic uniform-random,
+masked statistical and trace-edge graph RCA baselines. Statistical evidence
+uses selected baseline-delta channels without double-counting raw and ratio
+variants. Missing telemetry contributes no evidence. Graph propagation follows
+actual caller-to-callee edge direction and propagates downstream evidence
+upstream while preserving isolated nodes and changing/empty topology.
+
+Added `scripts/run_baselines.py`, which reads only train and validation
+prepared samples, supports bounded incident runs, evaluates horizons
+independently and refuses output overwrites or test access. Empirical results
+reuse `EvaluationResult`; theoretical random chance is serialized separately.
+Added synthetic tests for masking, downstream propagation, isolated nodes,
+empty/dynamic graphs, determinism and label isolation.
+
+No raw artifacts, prepared datasets, collection code, Docker services or ML
+packages were modified or executed.
+
 ## Checkpoint 2.2A — Unified ML evaluation framework
 
 Added the dependency-free `src/clinweave/ml/evaluation.py` boundary for the

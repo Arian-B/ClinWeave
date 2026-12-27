@@ -291,6 +291,59 @@ package index is `https://download.pytorch.org/whl/cpu`. PyTorch 2.16 is not
 used because it is incompatible with the locally verified PyG 2.8.1 setup.
 No package installation is performed by this checkpoint.
 
+## Checkpoint 2.2B — Statistical and graph RCA baselines
+
+The baseline implementations in `src/clinweave/ml/baselines.py` consume only
+the causal `PreparedSample` contract and return the shared `RCAOutput` of
+seven finite scores in canonical inventory order. The latest graph step in a
+20-, 40- or 60-second sample is the evidence available at that horizon's
+cutoff; no later sequence step, phase label, recovery record or target field is
+read.
+
+The random reference creates a deterministic uniform permutation from a stable
+digest of the configured seed and sample ID. Its theoretical references are
+reported separately: top-1 `1/7`, top-3 `3/7`, and expected MRR
+`(1 + 1/2 + ... + 1/7) / 7`. These values are not empirical dataset results.
+
+The statistical score for service `i` is the weighted mean of available
+absolute baseline-delta evidence:
+
+```text
+S_i = sum_k(w_k * |delta_i,k| * mask_i,k) / sum_k(w_k * mask_i,k)
+```
+
+The default groups are request rate, aggregate error rate, p95 latency and
+log-error frequency. Server-span error rate is used only as a fallback when
+aggregate error rate is masked. Raw channels and baseline-ratio channels are
+not added to this score, preventing repeated counting of correlated derived
+measurements. An unobserved node or a node with no available selected
+measurements receives zero evidence with its mask preserved by the input
+contract; zero is not interpreted as a measured healthy value.
+
+The graph baseline starts with the statistical score and uses only the dynamic
+`edge_index` from actual CLIENT/SERVER trace relationships. For an edge
+`source -> target`, source is the caller and target is the callee, so downstream
+callee evidence contributes upstream to the caller:
+
+```text
+G_source += decay * S_target * edge_factor
+```
+
+The default decay is `0.5` for one propagation step. A measured edge failure
+rate can strengthen the factor; an edge with missing edge measurements still
+represents an observed relationship and uses a documented neutral factor of
+one, not a fabricated measurement. Empty and changing edge sets are accepted,
+and isolated nodes retain their local statistical scores.
+
+`scripts/run_baselines.py` is deliberately bounded and refuses test splits.
+It loads only train and validation through `PreparedDatasetReader`, supports a
+maximum incident count for smoke-sized runs, uses no parameter tuning, refuses
+to overwrite an output directory, and serializes one
+`EvaluationResult` per baseline, split and horizon plus a manifest containing
+configuration and separate random-chance references. Any future parameter
+selection must be performed using training and validation incidents only;
+held-out test access remains a deliberate later evaluation action.
+
 ### Windows promotion and recovery
 
 Preparation serializes all files with closed `Path.write_text` handles before

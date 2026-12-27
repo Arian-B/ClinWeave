@@ -104,6 +104,36 @@ destination and leaves staging intact if promotion remains blocked.
 
 The analytical foundation health endpoint is available at `http://127.0.0.1:8000/health`.
 
+## Checkpoint 2.2B — RCA baselines
+
+`src/clinweave/ml/baselines.py` implements three dependency-free comparative
+baselines. The seeded uniform-random baseline is a chance reference; its
+theoretical top-1, top-3 and expected MRR values are recorded separately from
+empirical results. The statistical baseline uses masked absolute
+baseline-delta channels for request rate, error rate, p95 latency and log-error
+frequency, with server-span error as a fallback only when aggregate error rate
+is unavailable. Missing values contribute no evidence and are not healthy
+zeros. The graph baseline adds bounded upstream propagation over actual
+trace-derived directed edges in the current snapshot; it never uses the static
+expected topology manifest.
+
+Run a bounded experiment on training and validation only. The output directory
+must be new:
+
+```powershell
+$Py = ".\.venv\Scripts\python.exe"
+& $Py -m scripts.run_baselines `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --output artifacts\baseline_results\checkpoint-2-2B `
+  --seed 20270107 `
+  --max-incidents 5
+```
+
+Omit `--max-incidents` for the complete train/validation baseline run. The
+runner evaluates each of the 20, 40 and 60 second horizons independently,
+never opens the test split, refuses to overwrite output, and writes a
+machine-readable manifest plus one result per baseline/split/horizon.
+
 ## Synthetic testbed deployment
 
 From PowerShell, run the following commands from this directory:

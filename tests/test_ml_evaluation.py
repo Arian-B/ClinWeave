@@ -8,7 +8,7 @@ from clinweave.ml.evaluation import (
     EvaluationResult,
     PreparedDatasetReader,
     RCAOutput,
-    TestDataAccessError,
+    TestDataAccessError as PreparedTestDataAccessError,
     evaluate_predictions,
     rank_services,
 )
@@ -56,7 +56,15 @@ def _sample(sample_id: str, incident_id: str, target: str, *, horizon: int = 20)
         incident_trigger_utc=start,
         cutoff_utc=start + timedelta(seconds=horizon),
         model_sequence=(step,),
-        label=PreparedLabel(sample_id, "snapshot-1", target, SERVICES.index(target), True, "http_503", 1.0),
+        label=PreparedLabel(
+            sample_id=sample_id,
+            snapshot_id="snapshot-1",
+            target_service=target,
+            target_service_index=SERVICES.index(target),
+            fault_active=True,
+            fault_type="http_503",
+            severity=1.0,
+        ),
         baseline_snapshot_ids=(),
         incident_snapshot_ids=("snapshot-1",),
     )
@@ -149,7 +157,7 @@ def test_reader_rejects_missing_label_file(tmp_path):
 
 def test_reader_requires_explicit_test_authorization(tmp_path):
     _manifest(tmp_path, train=0, test=1)
-    with pytest.raises(TestDataAccessError):
+    with pytest.raises(PreparedTestDataAccessError):
         PreparedDatasetReader(tmp_path).load("test")
 
 
