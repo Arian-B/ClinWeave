@@ -6,10 +6,11 @@ Failure prediction, forecasting, and anomaly detection are outside the core rese
 
 ## Current status
 
-Checkpoint 1.7 adds a planned balanced research campaign over the existing
-synthetic testbed. The campaign planner defines 105 incidents, deterministic
-incident-level splits, resumable bounded execution, and execution/telemetry
-quality audits. ML training and PyTorch Geometric conversion remain
+Checkpoint 2.1E adds a read-only final-campaign integrity gate and a
+dependency-free ML dataset preparation command. It validates the 105-incident
+campaign, builds causal 20/40/60-second samples, freezes training-baseline
+normalization statistics, and stores model arrays separately from labels.
+PyTorch/PyG adapters, ML package installation and model training remain
 unimplemented.
 
 ## Local development
@@ -23,6 +24,61 @@ python -m pip install -e ".[dev]"
 python -m pytest
 python -m uvicorn clinweave.app:app --reload
 ```
+
+## ML dataset integrity and preparation
+
+The final-campaign audit is read-only and reports aggregate integrity results;
+it does not expose feature or label values for exploratory development:
+
+```powershell
+$Py = ".\.venv\Scripts\python.exe"
+& $Py scripts\audit_ml_dataset.py `
+  --campaign-dir artifacts\datasets\clinweave-final-001 `
+  --graph-dir artifacts\datasets\clinweave-final-001\graph_dataset_1_7_3 `
+  --report artifacts\audits\clinweave-final-001-ml-integrity.json
+if ($LASTEXITCODE -ne 0) { throw "Final campaign integrity audit failed" }
+```
+
+After reviewing a successful audit, prepare into a new, unused output path:
+
+```powershell
+& $Py scripts\prepare_ml_dataset.py `
+  --campaign-dir artifacts\datasets\clinweave-final-001 `
+  --graph-dir artifacts\datasets\clinweave-final-001\graph_dataset_1_7_3 `
+  --output artifacts\ml_datasets\clinweave-final-001-2-1E
+```
+
+Preparation refuses incomplete or ineligible campaigns, hash mismatches,
+qualification/attempt artifacts, invalid temporal sequences and existing
+output directories. It produces 189 train, 63 validation and 63 test samples
+(three horizons per incident), with node arrays `[7,60]` (30 normalized values
+plus 30 mask channels), explicit node masks, observed-node masks, dynamic edge
+arrays `[2,E_t]` and `[E_t,6]`, timestamps in metadata, and labels in a
+separate directory. Raw telemetry and graph inputs
+are never rewritten. See `docs/ml-architecture.md` for the contract and
+`docs/dataset-schema.md` for the source graph schema.
+
+If preparation completed serialization but Windows blocked the final rename,
+do not rerun preparation. Verify that the destination is absent and finalize
+the preserved staging tree with:
+
+```powershell
+$Output = "artifacts\ml_datasets\clinweave-final-001-2-1E"
+$Staging = "$Output.tmp"
+if (Test-Path $Output) { throw "Refusing to overwrite an existing output" }
+if (-not (Test-Path $Staging)) { throw "Completed staging directory not found" }
+
+& $Py scripts\prepare_ml_dataset.py `
+  --campaign-dir artifacts\datasets\clinweave-final-001 `
+  --output $Output `
+  --staging-dir $Staging `
+  --finalize-staging
+```
+
+Finalization validates the completed manifest, quality report, sample counts,
+normalization file and source-manifest hashes, then retries transient Windows
+sharing locks a bounded number of times. It never overwrites an existing
+destination and leaves staging intact if promotion remains blocked.
 
 The analytical foundation health endpoint is available at `http://127.0.0.1:8000/health`.
 

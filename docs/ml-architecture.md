@@ -194,3 +194,77 @@ Timestamps, incident IDs, split membership, cutoff metadata and
 phase, correlation IDs, run IDs and ground-truth metadata are never feature
 columns. The contract supports statistical RCA and XGBoost row adapters as
 well as a future per-timestep PyTorch Geometric graph adapter.
+
+## Checkpoint 2.1E final integrity and preparation
+
+`scripts/audit_ml_dataset.py` is the required gate for the final campaign. It
+checks the canonical 105-incident plan and split, raw telemetry SHA-256
+manifests, complete collection metadata, fault activation/cleanup evidence,
+unique run/correlation scopes, the seven-service inventory, graph schema
+`1.7.3`, exactly nine phase-contained snapshots per incident, chronology and
+snapshot-level analytical cutoffs. Canonical graph directories must match the
+plan exactly; qualification, pilot, and staged/failed attempt directories are
+not accepted as dataset members. The audit returns aggregate counts and issue
+codes only; it does not print feature or label values.
+
+`scripts/prepare_ml_dataset.py` invokes that audit before doing any conversion.
+It loads graph snapshots through `graph_loader.py`, uses the recorded offline
+fault-active boundary only as the controlled-experiment incident trigger, and
+builds one causal sample at each of 20, 40 and 60 seconds with
+`build_causal_samples`. Recovery windows are not selected. A failure to build
+any required sample is reported and aborts preparation; samples are never
+silently dropped.
+
+The expected output is an immutable directory with this shape:
+
+```text
+<output>/
+  dataset_manifest.json
+  quality_report.json
+  normalization/training_baseline_stats.json
+  train/samples/*.json
+  validation/samples/*.json
+  test/samples/*.json
+  labels/{train,validation,test}/*.json
+  {train,validation,test}/metadata/*.json
+```
+
+There are exactly 189/63/63 samples for train/validation/test. Each sample
+file contains only the variable-length sequence of numeric graph steps:
+`node_features [7,60]` (the separately retained `node_values [7,30]` and
+`node_masks [7,30]`), `observed_node_mask [7]`, dynamic `edge_index [2,E_t]`,
+`edge_features [E_t,6]` (with separate `edge_values [E_t,3]` and
+`edge_masks [E_t,3]`), and UTC timestamps kept outside features. Incident IDs, partitions, cutoffs and
+snapshot IDs are metadata. Target service, fault type, severity and other
+supervised fields are in the separate label file and never in model arrays.
+
+Normalization is fitted once, before validation/test encoding, from unique
+pre-trigger baseline snapshots of the 63 training incidents only. The robust
+median/MAD statistics are serialized with feature ordering, inventory and
+fitting provenance, then reloaded before any split is transformed. Missing
+values remain represented by masks; zero is an encoded placeholder only when
+the corresponding mask says the measurement/statistic is unavailable.
+
+The preparation command refuses an existing output or staging directory and
+uses a temporary sibling followed by an atomic rename. A failed write leaves
+the staging directory as recoverable evidence rather than altering source raw
+telemetry, graph snapshots, campaign manifests or prior ML output.
+
+This checkpoint does not fit statistics from the actual final campaign, run
+the final conversion, install numerical/ML packages, create tensors, or train
+models. The scripts and tests use synthetic fixtures; the PowerShell commands
+in the README are the user-executed final validation/conversion sequence.
+
+### Windows promotion and recovery
+
+Preparation serializes all files with closed `Path.write_text` handles before
+promotion. The final directory move uses `Path.rename`, not overwrite-capable
+`Path.replace`, and retries only transient Windows sharing/access failures with
+a bounded backoff. Existing destinations are rejected; a failed move leaves
+the `.tmp` tree untouched.
+
+`--finalize-staging` validates a complete staging tree without rebuilding
+samples. It checks the passed quality report, exact split sample counts,
+normalization statistics and the campaign/split/graph-schema provenance hashes
+before attempting the same bounded no-overwrite promotion. It is safe to rerun
+after a transient Windows lock is released.

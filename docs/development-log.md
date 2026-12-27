@@ -435,3 +435,49 @@ order, seed and split manifest are loaded unchanged.
 
 No final campaign artifacts were modified, and no containers, installations,
 live campaigns, commits or pushes were performed for this implementation.
+
+## Checkpoint 2.1E — Final ML dataset integrity and preparation
+
+Added `scripts/audit_ml_dataset.py` as a read-only final-campaign gate. It
+validates the canonical 105-incident plan, strict 63/21/21 incident split,
+raw telemetry SHA-256 hashes, complete collection quality, unique scopes,
+fault cleanup, seven-service graph schema, exactly nine chronological
+phase-contained snapshots per incident and causal snapshot cutoffs. Pilot,
+qualification, failed-attempt and unexpected scenario directories are excluded
+by the canonical plan/set checks. The report contains aggregate counts and
+issue locations, not feature or label values.
+
+Added `scripts/prepare_ml_dataset.py`, which reuses the existing graph loader,
+causal sample builder, leakage audit, training-baseline normalizer and numeric
+encoder. It requires a successful integrity audit, creates 20/40/60-second
+samples, fits statistics only once on deduplicated training baselines, reloads
+the frozen statistics before encoding all partitions, and writes 189/63/63
+model samples. Numeric arrays, sequence metadata and supervised labels are
+stored separately. Existing output paths and staging paths are rejected;
+source telemetry and graph artifacts are never rewritten.
+
+Added synthetic 105-incident integration fixtures covering successful
+preparation, incomplete campaigns, hash mismatches, temporal violations,
+train-only normalization and exclusion of attempt artifacts. Current local
+validation was limited to dependency-free Python compilation and
+`git diff --check`; the environment did not provide pytest, so the new pytest
+suite was not executed here. No final-campaign audit or conversion was run as
+part of this implementation.
+
+## Checkpoint 2.1E — Windows staging promotion refinement
+
+Investigated the Windows `[WinError 5]` failure while moving the completed ML
+staging directory. Serialization already uses closed file-writing contexts;
+the confirmed defect was the unbounded overwrite-capable `Path.replace()`
+promotion with no recovery command for a complete `.tmp` tree. Replaced it
+with validated, no-overwrite `Path.rename()` promotion and bounded retries for
+transient Windows sharing/access locks. Existing destinations and incomplete
+staging trees are rejected without deleting or altering staging.
+
+Added `--finalize-staging`, which validates an already serialized staging
+directory and its source-manifest provenance hashes before promoting it without
+recomputing samples. Added regression coverage for transient promotion locks,
+existing destinations, incomplete staging, and successful staging recovery.
+
+No final dataset artifacts were modified, and no dependencies, containers,
+experiments, commits or pushes were used.
