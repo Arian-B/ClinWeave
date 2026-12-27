@@ -236,6 +236,30 @@ Interrupted runs preserve completed artifacts and can be resumed. Scenario
 execution failures, verified fault timestamps, workload counts, and per-phase
 telemetry coverage remain campaign audit metadata, not model features.
 
+Checkpoint 1.7.4R stages every retry in an immutable
+`attempts/<scenario-id>/<attempt-id>/` directory with a fresh run and
+correlation namespace. Failed or interrupted attempts are retained; only
+hash-verified execution- and telemetry-complete attempts are promoted to the
+canonical `scenarios/<scenario-id>/` layout. Existing eligible scenarios are
+never replaced. Use `--dry-run` before recovery to review pending retries and
+unexecuted incidents. Resume stops after a bounded consecutive-failure
+threshold.
+
+For a bounded recovery, preview one logical incident first, then execute one
+attempt and continue in small batches:
+
+```powershell
+$Py = ".\.venv\Scripts\python.exe"
+& $Py scripts\collect_dataset.py --full-campaign --campaign-id clinweave-final-001 --campaign-purpose final --resume --batch-size 1 --seed 20270107 --artifacts-dir artifacts\datasets --dry-run
+& $Py scripts\collect_dataset.py --full-campaign --campaign-id clinweave-final-001 --campaign-purpose final --resume --batch-size 1 --seed 20270107 --artifacts-dir artifacts\datasets --max-consecutive-failures 3
+& $Py scripts\collect_dataset.py --full-campaign --campaign-id clinweave-final-001 --campaign-purpose final --resume --batch-size 5 --seed 20270107 --artifacts-dir artifacts\datasets --max-consecutive-failures 3
+```
+
+The first command is read-only. The recovery runner preserves the existing
+temporary manifest as evidence, assigns fresh attempt IDs and correlation
+scopes, and stops with a nonzero status after the configured consecutive
+failure limit.
+
 Use `--ingestion-wait-seconds` and `--poll-interval-seconds` to control bounded
 collection polling. The output schema is documented in `docs/dataset-schema.md`.
 The campaign runner does not train models or extract analytical features.

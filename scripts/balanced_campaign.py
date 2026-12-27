@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import shutil
 import subprocess
 import sys
 import uuid
@@ -210,7 +211,41 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
-def scenario_command(args: Any, item: dict[str, Any], campaign_dir: Path) -> list[str]:
+def new_attempt_id() -> str:
+    return f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}-{uuid.uuid4().hex[:8]}"
+
+
+def attempt_run_id(logical_run_id: str, attempt_id: str) -> str:
+    """Create a fresh correlation namespace without changing the plan seed."""
+
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"clinweave-attempt:{logical_run_id}:{attempt_id}"))
+
+
+def attempt_root(campaign_dir: Path, scenario_id: str, attempt_id: str) -> Path:
+    return campaign_dir / "attempts" / scenario_id / attempt_id
+
+
+def preserve_temporary_manifest(campaign_dir: Path) -> Path | None:
+    """Copy a stale atomic-write temporary file before any new manifest write."""
+
+    source = campaign_dir / "campaign_manifest.json.tmp"
+    if not source.exists():
+        return None
+    destination = campaign_dir / "recovery_evidence" / f"campaign_manifest-{new_attempt_id()}.json.tmp"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, destination)
+    return destination
+
+
+def scenario_command(
+    args: Any,
+    item: dict[str, Any],
+    campaign_dir: Path,
+    *,
+    scenario_id: str | None = None,
+    run_id: str | None = None,
+    artifact_root: Path | None = None,
+) -> list[str]:
     return [
         sys.executable,
         str(Path(__file__).resolve().with_name("run_scenario.py")),
@@ -225,9 +260,9 @@ def scenario_command(args: Any, item: dict[str, Any], campaign_dir: Path) -> lis
         "--base-url", args.base_url,
         "--max-concurrency", str(args.max_concurrency),
         "--compose-file", args.compose_file,
-        "--artifacts-dir", str(campaign_dir),
-        "--scenario-id", item["scenario_id"],
-        "--run-id", item["run_id"],
+        "--artifacts-dir", str(artifact_root or campaign_dir),
+        "--scenario-id", scenario_id or item["scenario_id"],
+        "--run-id", run_id or item["run_id"],
     ]
 
 
@@ -282,6 +317,118 @@ def verify_raw_artifact_integrity(incident_dir: Path) -> bool:
         return _read_json(hash_path) == raw_artifact_hashes(incident_dir)
     except (OSError, ValueError, TypeError):
         return False
+
+
+def completed_artifacts_verified(incident_dir: Path) -> bool:
+    """Require an explicit hash manifest for an eligible completed attempt."""
+
+    return (
+        artifact_execution_complete(incident_dir)
+        and (incident_dir / "metadata" / "raw_artifact_hashes.json").exists()
+        and verify_raw_artifact_integrity(incident_dir)
+    )
+
+
+def archive_existing_scenario(campaign_dir: Path, scenario_id: str) -> Path | None:
+    """Move a non-eligible canonical directory into immutable attempt history."""
+
+    source = campaign_dir / "scenarios" / scenario_id
+    if not source.exists():
+        return None
+    if completed_artifacts_verified(source) and audit_incident_artifacts(source).get("dataset_eligible", False):
+        return None
+    archive_id = f"legacy-{new_attempt_id()}"
+    destination = attempt_root(campaign_dir, scenario_id, archive_id) / "scenarios" / scenario_id
+    destination.parent.mkdir(parents=True, exist_ok=False)
+    source.replace(destination)
+    hashes = raw_artifact_hashes(destination)
+    metadata_dir = destination / "metadata"
+    metadata_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(metadata_dir / "raw_artifact_hashes.json", hashes)
+    atomic_write_json(
+        destination.parent.parent / "attempt_metadata.json",
+        {
+            "attempt_id": archive_id,
+            "scenario_id": scenario_id,
+            "attempt_kind": "archived-pre-recovery-canonical",
+            "archived_at_utc": utc_timestamp(),
+            "raw_artifact_sha256": hashes,
+        },
+    )
+    return destination
+
+
+def promote_attempt(campaign_dir: Path, scenario_id: str, attempt_incident_dir: Path, attempt_id: str) -> bool:
+    """Atomically promote one verified attempt without replacing canonical data."""
+
+    if not completed_artifacts_verified(attempt_incident_dir):
+        return False
+    canonical = campaign_dir / "scenarios" / scenario_id
+    if canonical.exists():
+        if completed_artifacts_verified(canonical) and audit_incident_artifacts(canonical).get("dataset_eligible", False):
+            return False
+        raise ValueError(f"canonical scenario exists but is not eligible: {canonical}")
+    promotion = canonical.parent / f".{scenario_id}.promotion-{attempt_id}"
+    if promotion.exists():
+        if completed_artifacts_verified(promotion):
+            if canonical.exists():
+                return False
+            promotion.replace(canonical)
+            return True
+        raise ValueError(f"incomplete promotion staging directory exists: {promotion}")
+    promotion.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(attempt_incident_dir, promotion)
+    if canonical.exists():
+        # Do not overwrite a concurrent or recovered canonical attempt. The
+        # staging directory is retained as recovery evidence.
+        return False
+    promotion.replace(canonical)
+    return True
+
+
+def recover_staged_promotions(campaign_dir: Path, plan: list[dict[str, Any]]) -> list[str]:
+    """Finish verified directory renames left by a crash during promotion."""
+
+    recovered: list[str] = []
+    scenarios = campaign_dir / "scenarios"
+    if not scenarios.exists():
+        return recovered
+    by_name = {item["scenario_id"]: item for item in plan}
+    for staging in sorted(scenarios.glob(".*.promotion-*")):
+        name = staging.name
+        if not name.startswith(".") or ".promotion-" not in name:
+            continue
+        scenario_id = name[1:].split(".promotion-", 1)[0]
+        if scenario_id not in by_name:
+            continue
+        canonical = scenarios / scenario_id
+        if canonical.exists():
+            continue
+        if not completed_artifacts_verified(staging):
+            continue
+        staging.replace(canonical)
+        recovered.append(scenario_id)
+    # A crash can happen after collection completed but before the temporary
+    # promotion directory was created. Promote only a fully eligible staged
+    # attempt; incomplete attempts remain immutable evidence for a fresh retry.
+    attempts_root = campaign_dir / "attempts"
+    if attempts_root.exists():
+        planned_ids = {item["scenario_id"] for item in plan}
+        for candidate in sorted(attempts_root.glob("*/*/scenarios/*")):
+            if not candidate.is_dir():
+                continue
+            scenario_id = candidate.name
+            if scenario_id not in planned_ids or scenario_id in recovered:
+                continue
+            canonical = scenarios / scenario_id
+            if canonical.exists() or not completed_artifacts_verified(candidate):
+                continue
+            if not audit_incident_artifacts(candidate).get("dataset_eligible", False):
+                continue
+            attempt_id = candidate.parent.parent.name
+            if promote_attempt(campaign_dir, scenario_id, candidate, attempt_id):
+                recovered.append(scenario_id)
+    return recovered
 
 
 def audit_incident_artifacts(incident_dir: Path) -> dict[str, Any]:
@@ -439,142 +586,167 @@ def execute_campaign(args: Any, collect_incident: Callable[[Any, Path], dict[str
             raise ValueError(f"{name} must be greater than zero")
     for item in plan:
         validate_fault(item["fault_type"], float(item["severity"]), float(args.fault_seconds))
+    records = list(manifest.get("progress", []))
+    by_id = {record["scenario_id"]: record for record in records}
+    complete_ids = {
+        scenario_id for scenario_id, record in by_id.items()
+        if record.get("execution_status", record.get("status")) == "complete"
+        and record.get("dataset_eligible", False)
+    }
+    pending = [item for item in plan if item["scenario_id"] not in complete_ids]
+    selected = pending[: max(0, args.batch_size)]
     if args.dry_run:
-        print(json.dumps({"campaign_id": campaign_id, "incident_count": len(plan), "split_counts": split_manifest["counts"], "execution_order": [item["scenario_id"] for item in plan[:args.batch_size]]}, indent=2))
-        for item in plan[:args.batch_size]:
-            print("DRY-RUN: " + " ".join(scenario_command(args, item, campaign_dir)))
+        actions = [
+            {
+                "scenario_id": item["scenario_id"],
+                "action": "retry-failed-or-interrupted" if item["scenario_id"] in by_id else "execute-unexecuted",
+                "attempt_scope": "new-attempt-directory-and-run-id",
+                "split": item["split"],
+                "request_rate": item["request_rate"],
+                "seed": item["seed"],
+            }
+            for item in selected
+        ]
+        print(json.dumps({"campaign_id": campaign_id, "pending_count": len(pending), "selected_count": len(selected), "actions": actions}, indent=2))
+        for item in selected:
+            print("DRY-RUN: " + " ".join(scenario_command(args, item, campaign_dir, scenario_id=item["scenario_id"], run_id="<fresh-attempt-run-id>", artifact_root=campaign_dir / "attempts" / item["scenario_id"] / "<attempt-id>")))
         return 0
 
     campaign_dir.mkdir(parents=True, exist_ok=True)
+    recovered_promotions = recover_staged_promotions(campaign_dir, plan)
+    if recovered_promotions:
+        manifest["recovered_promotions"] = recovered_promotions
+    preserved_temporary = preserve_temporary_manifest(campaign_dir)
+    if preserved_temporary is not None:
+        manifest["temporary_manifest_evidence"] = str(preserved_temporary.relative_to(campaign_dir)).replace("\\", "/")
     atomic_write_json(manifest_path, manifest)
     atomic_write_json(split_path, split_manifest)
-    records = list(manifest.get("progress", []))
-    by_id = {record["scenario_id"]: record for record in records}
+
+    # Discover canonical artifacts created before progress was flushed, while
+    # requiring the stricter completed-artifact hash contract.
     for item in plan:
-        incident_dir = campaign_dir / "scenarios" / item["scenario_id"]
-        if item["scenario_id"] not in by_id and artifact_execution_complete(incident_dir):
-            if not verify_raw_artifact_integrity(incident_dir):
-                raise ValueError(f"completed raw artifacts failed integrity verification: {incident_dir}")
+        scenario_id = item["scenario_id"]
+        incident_dir = campaign_dir / "scenarios" / scenario_id
+        if scenario_id not in by_id and incident_dir.exists():
+            if not completed_artifacts_verified(incident_dir):
+                continue
             existing_audit = audit_incident_artifacts(incident_dir)
-            by_id[item["scenario_id"]] = {
-                "scenario_id": item["scenario_id"],
+            by_id[scenario_id] = {
+                "scenario_id": scenario_id,
                 "execution_index": item["execution_index"],
-                "status": existing_audit["execution_status"],
-                "execution_status": existing_audit["execution_status"],
+                "status": "complete",
+                "execution_status": "complete",
                 "collection_status": existing_audit["telemetry_quality_status"],
                 "telemetry_quality_status": existing_audit["telemetry_quality_status"],
                 "dataset_eligible": existing_audit["dataset_eligible"],
                 "audit": existing_audit,
                 "resumed_from_existing_artifacts": True,
             }
-    manifest["progress"] = [
-        by_id[key]
-        for key in sorted(
-            by_id,
-            key=lambda value: next(p["execution_index"] for p in plan if p["scenario_id"] == value),
-        )
-    ]
-    atomic_write_json(manifest_path, manifest)
     for record in by_id.values():
         if record.get("execution_status", record.get("status")) == "complete":
             incident_dir = campaign_dir / "scenarios" / record["scenario_id"]
-            if not verify_raw_artifact_integrity(incident_dir):
-                raise ValueError(f"completed raw artifacts failed integrity verification: {incident_dir}")
-    completed = {
-        scenario_id
-        for scenario_id, record in by_id.items()
+            if not completed_artifacts_verified(incident_dir):
+                raise ValueError(f"completed raw artifacts failed strict integrity verification: {incident_dir}")
+    manifest["progress"] = sorted(by_id.values(), key=lambda value: next(p["execution_index"] for p in plan if p["scenario_id"] == value["scenario_id"]))
+    atomic_write_json(manifest_path, manifest)
+
+    complete_ids = {
+        scenario_id for scenario_id, record in by_id.items()
         if record.get("execution_status", record.get("status")) == "complete"
+        and record.get("dataset_eligible", False)
     }
-    recollected = 0
-    if getattr(args, "recollect_partial", False):
-        recollection_candidates = [
-            item
-            for item in plan
-            if item["scenario_id"] in completed and not by_id[item["scenario_id"]].get("dataset_eligible", False)
-        ]
-        for item in recollection_candidates[: args.batch_size]:
-            scenario_id = item["scenario_id"]
-            collection = collect_incident(args, campaign_dir / "scenarios" / scenario_id, recollect=True)
-            record = by_id[scenario_id]
-            record.update(
-                {
-                    "execution_status": "complete",
-                    "status": "complete",
-                    "collection_status": collection.get("telemetry_quality_status", collection.get("status")),
-                    "telemetry_quality_status": collection.get("telemetry_quality_status", collection.get("status")),
-                    "dataset_eligible": bool(collection.get("dataset_eligible")),
-                    "recollection_id": collection.get("recollection_id"),
-                    "recollection": True,
-                    "ended_at_utc": utc_timestamp(),
-                }
-            )
-            record["audit"] = audit_incident_artifacts(campaign_dir / "scenarios" / scenario_id)
-            by_id[scenario_id] = record
-            recollected += 1
-            manifest["progress"] = [
-                by_id[key]
-                for key in sorted(
-                    by_id,
-                    key=lambda value: next(p["execution_index"] for p in plan if p["scenario_id"] == value),
-                )
-            ]
-            atomic_write_json(manifest_path, manifest)
-            atomic_write_json(campaign_dir / "campaign_summary.json", campaign_summary(campaign_id, plan, manifest["progress"]))
-    pending = [item for item in plan if item["scenario_id"] not in completed]
-    selected = pending[: max(0, args.batch_size - recollected)]
+    pending = [item for item in plan if item["scenario_id"] not in complete_ids]
+    selected = pending[: max(0, args.batch_size)]
+    consecutive_failures = 0
+    max_consecutive_failures = max(1, int(getattr(args, "max_consecutive_failures", 3)))
+    halted = False
     try:
         for item in selected:
             scenario_id = item["scenario_id"]
-            record = {
+            attempt_id = new_attempt_id()
+            run_id = attempt_run_id(item["run_id"], attempt_id)
+            root = attempt_root(campaign_dir, scenario_id, attempt_id)
+            incident_dir = root / "scenarios" / scenario_id
+            old_attempt = by_id.get(scenario_id, {})
+            archive_existing_scenario(campaign_dir, scenario_id)
+            attempt = {
+                "attempt_id": attempt_id,
+                "attempt_run_id": run_id,
+                "attempt_root": str(root.relative_to(campaign_dir)).replace("\\", "/"),
+                "started_at_utc": utc_timestamp(),
+                "status": "running",
+            }
+            record = dict(old_attempt)
+            record.update({
                 "scenario_id": scenario_id,
                 "execution_index": item["execution_index"],
                 "status": "running",
                 "execution_status": "running",
-                "started_at_utc": utc_timestamp(),
-            }
+                "attempts": list(old_attempt.get("attempts", [])) + [attempt],
+                "active_attempt_id": attempt_id,
+            })
             by_id[scenario_id] = record
-            manifest["progress"] = [by_id[key] for key in sorted(by_id, key=lambda value: next(p["execution_index"] for p in plan if p["scenario_id"] == value))]
+            manifest["progress"] = sorted(by_id.values(), key=lambda value: next(p["execution_index"] for p in plan if p["scenario_id"] == value["scenario_id"]))
             atomic_write_json(manifest_path, manifest)
             try:
-                subprocess.run(scenario_command(args, item, campaign_dir), check=True)
-                collection = collect_incident(args, campaign_dir / "scenarios" / scenario_id)
+                subprocess.run(
+                    scenario_command(args, item, campaign_dir, scenario_id=scenario_id, run_id=run_id, artifact_root=root),
+                    check=True,
+                )
+                collection = collect_incident(args, incident_dir)
                 execution_status = collection.get("execution_status", "incomplete")
                 telemetry_quality_status = collection.get("telemetry_quality_status", collection.get("status", "partial"))
-                record.update(
-                    {
-                        "status": "complete" if execution_status == "complete" else "failed",
-                        "execution_status": execution_status,
-                        "collection_status": telemetry_quality_status,
-                        "telemetry_quality_status": telemetry_quality_status,
-                        "dataset_eligible": bool(collection.get("dataset_eligible")),
-                    }
-                )
+                audit = audit_incident_artifacts(incident_dir)
+                hashes = raw_artifact_hashes(incident_dir)
+                hash_path = incident_dir / "metadata" / "raw_artifact_hashes.json"
+                if not hash_path.exists():
+                    atomic_write_json(hash_path, hashes)
+                eligible = execution_status == "complete" and telemetry_quality_status == "complete" and bool(collection.get("dataset_eligible")) and verify_raw_artifact_integrity(incident_dir)
+                promoted = promote_attempt(campaign_dir, scenario_id, incident_dir, attempt_id) if eligible else False
+                if eligible and not promoted and not completed_artifacts_verified(campaign_dir / "scenarios" / scenario_id):
+                    raise ValueError(f"eligible attempt was not promoted: {scenario_id}")
+                record.update({
+                    "status": "complete" if execution_status == "complete" else "failed",
+                    "execution_status": execution_status,
+                    "collection_status": telemetry_quality_status,
+                    "telemetry_quality_status": telemetry_quality_status,
+                    "dataset_eligible": bool(eligible),
+                    "audit": audit,
+                })
+                attempt.update({"status": "complete" if eligible else "ineligible", "ended_at_utc": utc_timestamp(), "promoted": promoted, "raw_artifact_sha256": hashes})
                 if telemetry_quality_status != "complete":
                     record["collection_failure"] = "telemetry quality acceptance criteria were not met"
+                consecutive_failures = 0 if eligible else consecutive_failures + 1
             except KeyboardInterrupt:
+                attempt.update({"status": "interrupted", "ended_at_utc": utc_timestamp()})
                 record.update({"status": "interrupted", "execution_status": "interrupted", "ended_at_utc": utc_timestamp(), "scenario_execution_failure": "keyboard interruption"})
                 raise
-            except (OSError, subprocess.CalledProcessError, ValueError, RuntimeError) as exc:
-                record.update({"status": "failed", "execution_status": "failed", "ended_at_utc": utc_timestamp(), "scenario_execution_failure": str(exc)})
             except Exception as exc:
-                record.update({"status": "failed", "execution_status": "failed", "ended_at_utc": utc_timestamp(), "scenario_execution_failure": str(exc)})
-            record["ended_at_utc"] = record.get("ended_at_utc", utc_timestamp())
-            record["audit"] = audit_incident_artifacts(campaign_dir / "scenarios" / scenario_id)
-            if record.get("execution_status") == "complete" and not (campaign_dir / "scenarios" / scenario_id / "metadata" / "raw_artifact_hashes.json").exists():
-                atomic_write_json(
-                    campaign_dir / "scenarios" / scenario_id / "metadata" / "raw_artifact_hashes.json",
-                    record["audit"].get("raw_artifact_sha256", {}),
-                )
-            by_id[scenario_id] = record
-            manifest["progress"] = [by_id[key] for key in sorted(by_id, key=lambda value: next(p["execution_index"] for p in plan if p["scenario_id"] == value))]
-            atomic_write_json(manifest_path, manifest)
-            atomic_write_json(campaign_dir / "campaign_summary.json", campaign_summary(campaign_id, plan, manifest["progress"]))
+                attempt.update({"status": "failed", "ended_at_utc": utc_timestamp(), "error": str(exc)})
+                record.update({"status": "failed", "execution_status": "failed", "ended_at_utc": utc_timestamp(), "scenario_execution_failure": str(exc), "dataset_eligible": False})
+                consecutive_failures += 1
+            finally:
+                if incident_dir.exists():
+                    hash_path = incident_dir / "metadata" / "raw_artifact_hashes.json"
+                    if not hash_path.exists():
+                        atomic_write_json(hash_path, raw_artifact_hashes(incident_dir))
+                atomic_write_json(root / "attempt_metadata.json", {"scenario_id": scenario_id, "attempt": attempt, "plan_seed": item["seed"], "request_rate": item["request_rate"], "split": item["split"]})
+                record["attempts"] = list(record.get("attempts", []))[:-1] + [attempt]
+                by_id[scenario_id] = record
+                manifest["progress"] = sorted(by_id.values(), key=lambda value: next(p["execution_index"] for p in plan if p["scenario_id"] == value["scenario_id"]))
+                atomic_write_json(manifest_path, manifest)
+                atomic_write_json(campaign_dir / "campaign_summary.json", campaign_summary(campaign_id, plan, manifest["progress"]))
+            if consecutive_failures >= max_consecutive_failures:
+                manifest["recovery_halted"] = f"{consecutive_failures} consecutive attempt failures"
+                atomic_write_json(manifest_path, manifest)
+                halted = True
+                break
     except KeyboardInterrupt:
-        manifest["progress"] = list(by_id.values())
+        manifest["progress"] = sorted(by_id.values(), key=lambda value: next(p["execution_index"] for p in plan if p["scenario_id"] == value["scenario_id"]))
         atomic_write_json(manifest_path, manifest)
         atomic_write_json(campaign_dir / "campaign_summary.json", campaign_summary(campaign_id, plan, manifest["progress"], interrupted=True))
-        print("Campaign interrupted safely; completed artifacts were preserved.", file=sys.stderr)
+        print("Campaign interrupted safely; attempt artifacts were preserved.", file=sys.stderr)
         return 130
     atomic_write_json(campaign_dir / "campaign_summary.json", campaign_summary(campaign_id, plan, manifest["progress"]))
     print(f"balanced campaign progress: {campaign_dir}")
-    return 0
+    return 2 if halted else 0

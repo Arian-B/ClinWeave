@@ -415,3 +415,23 @@ cover a small UTC discrepancy and an unresolvable UTC shortfall.
 
 No historical artifacts, containers, live campaigns, installations, commits or
 pushes were modified or run.
+
+## Checkpoint 1.7.4R — Interruption-safe campaign recovery
+
+Added staged, immutable campaign attempts under
+`<campaign>/attempts/<scenario-id>/<attempt-id>/`. Retries preserve the
+logical scenario ID, planned seed, workload rate, fault parameters and split,
+but receive a fresh attempt run ID and correlation namespace. Failed and
+interrupted attempts are retained with attempt metadata and raw-artifact
+hashes; only execution-complete, telemetry-complete, hash-verified attempts
+are atomically promoted to the existing `scenarios/<scenario-id>/` layout.
+
+Existing eligible canonical scenarios are never replaced. A non-eligible
+legacy canonical directory is archived before retry. Temporary campaign
+manifests are retained as evidence and are never automatically promoted.
+Resume now reports pending retry/unexecuted actions in dry-run mode and halts
+after a bounded number of consecutive failures. The original plan, execution
+order, seed and split manifest are loaded unchanged.
+
+No final campaign artifacts were modified, and no containers, installations,
+live campaigns, commits or pushes were performed for this implementation.

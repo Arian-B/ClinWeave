@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import json
 
 from scripts.balanced_campaign import (
     FAULT_TYPES,
@@ -11,6 +12,12 @@ from scripts.balanced_campaign import (
     build_split_manifest,
     campaign_summary,
     scenario_command,
+    archive_existing_scenario,
+    attempt_run_id,
+    new_attempt_id,
+    promote_attempt,
+    recover_staged_promotions,
+    execute_campaign,
 )
 
 
@@ -165,3 +172,96 @@ def test_artifact_audit_rejects_explicit_invalid_phase(tmp_path) -> None:
 
     assert audit["execution_status"] == "incomplete"
     assert audit["dataset_eligible"] is False
+
+
+def test_failed_canonical_attempt_is_archived_without_overwrite(tmp_path) -> None:
+    campaign = tmp_path / "campaign"
+    scenario = campaign / "scenarios" / "incident-001"
+    (scenario / "ground_truth").mkdir(parents=True)
+    (scenario / "ground_truth" / "incident_manifest.json").write_text("{\"attempt\": 1}\n", encoding="utf-8")
+
+    archived = archive_existing_scenario(campaign, "incident-001")
+
+    assert archived is not None
+    assert not scenario.exists()
+    assert (archived / "ground_truth" / "incident_manifest.json").read_text(encoding="utf-8") == "{\"attempt\": 1}\n"
+    assert (archived / "metadata" / "raw_artifact_hashes.json").exists()
+
+
+def test_retry_run_scope_is_fresh_while_logical_plan_identity_remains_stable() -> None:
+    logical_run_id = "planned-run-id"
+    first_attempt = new_attempt_id()
+    second_attempt = new_attempt_id()
+
+    assert first_attempt != second_attempt
+    assert attempt_run_id(logical_run_id, first_attempt) != attempt_run_id(logical_run_id, second_attempt)
+    assert logical_run_id == "planned-run-id"
+
+
+def test_promotion_is_idempotent_and_never_replaces_eligible_canonical(tmp_path, monkeypatch) -> None:
+    campaign = tmp_path / "campaign"
+    attempt = campaign / "attempts" / "incident-001" / "attempt-a" / "scenarios" / "incident-001"
+    attempt.mkdir(parents=True)
+    canonical = campaign / "scenarios" / "incident-001"
+
+    monkeypatch.setattr("scripts.balanced_campaign.completed_artifacts_verified", lambda path: True)
+    monkeypatch.setattr("scripts.balanced_campaign.audit_incident_artifacts", lambda path: {"dataset_eligible": True})
+
+    assert promote_attempt(campaign, "incident-001", attempt, "attempt-a") is True
+    assert canonical.exists()
+    assert promote_attempt(campaign, "incident-001", attempt, "attempt-a") is False
+    assert canonical.exists()
+
+
+def test_interrupted_promotion_staging_is_recovered_without_replacing_destination(tmp_path, monkeypatch) -> None:
+    campaign = tmp_path / "campaign"
+    staging = campaign / "scenarios" / ".incident-001.promotion-attempt-a"
+    staging.mkdir(parents=True)
+    monkeypatch.setattr("scripts.balanced_campaign.completed_artifacts_verified", lambda path: True)
+
+    recovered = recover_staged_promotions(campaign, [{"scenario_id": "incident-001"}])
+
+    assert recovered == ["incident-001"]
+    assert (campaign / "scenarios" / "incident-001").exists()
+    assert not staging.exists()
+
+
+def test_dry_run_reports_pending_recovery_and_preserves_temporary_manifest(tmp_path, capsys) -> None:
+    campaign_id = "recovery-fixture"
+    campaign = tmp_path / campaign_id
+    plan = build_balanced_plan(campaign_id, 20270107)
+    split = build_split_manifest(campaign_id, plan, 20270107)
+    manifest = {
+        "campaign_id": campaign_id,
+        "campaign_purpose": "final",
+        "seed": 20270107,
+        "plan": plan,
+        "progress": [{"scenario_id": plan[0]["scenario_id"], "status": "failed", "execution_status": "failed"}],
+    }
+    campaign.mkdir(parents=True)
+    (campaign / "campaign_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (campaign / "experiment_split_manifest.json").write_text(json.dumps(split), encoding="utf-8")
+    temporary = campaign / "campaign_manifest.json.tmp"
+    temporary.write_text("recovery evidence", encoding="utf-8")
+    before = temporary.read_bytes()
+    args = SimpleNamespace(
+        campaign_id=campaign_id,
+        campaign_purpose="final",
+        artifacts_dir=tmp_path,
+        resume=True,
+        dry_run=True,
+        seed=20270107,
+        batch_size=1,
+        baseline_seconds=60.0,
+        fault_seconds=60.0,
+        recovery_seconds=60.0,
+        base_url="http://127.0.0.1:8100",
+        max_concurrency=20,
+        compose_file="compose.yaml",
+    )
+
+    assert execute_campaign(args, lambda *_args, **_kwargs: {}) == 0
+    output = capsys.readouterr().out
+    assert '"action": "retry-failed-or-interrupted"' in output
+    assert '"attempt_scope": "new-attempt-directory-and-run-id"' in output
+    assert temporary.read_bytes() == before

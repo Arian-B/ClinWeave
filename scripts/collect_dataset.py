@@ -61,6 +61,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pilot", action="store_true", help="run the three-scenario pilot campaign")
     parser.add_argument("--full-campaign", action="store_true", help="run or plan the Checkpoint 1.7 balanced 105-incident matrix")
     parser.add_argument("--batch-size", type=int, default=105, help="maximum number of pending balanced incidents to execute in this invocation")
+    parser.add_argument(
+        "--max-consecutive-failures",
+        type=int,
+        default=3,
+        help="halt a resumable campaign after this many consecutive failed attempts",
+    )
     parser.add_argument("--runs", type=int, default=1, help="number of repeated scenarios when --pilot is not used")
     parser.add_argument("--target-service", default="lab", choices=("gateway", "auth", "ehr", "lab", "pharmacy", "billing", "records-store"))
     parser.add_argument("--fault-type", default="http_503", choices=("latency", "http_503", "intermittent"))
