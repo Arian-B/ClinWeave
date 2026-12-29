@@ -30,6 +30,7 @@ from .evaluation import (
     evaluate_horizons,
     evaluate_predictions,
     rank_services,
+    validate_prepared_sample_temporal,
 )
 from .baselines import (
     BASELINE_SCHEMA_VERSION,
@@ -39,6 +40,16 @@ from .baselines import (
     StatisticalBaseline,
     StatisticalBaselineConfig,
     baseline_configuration,
+)
+from .xgb_baseline import (
+    XGB_SCHEMA_VERSION,
+    CandidateFeatureExtractor,
+    CandidateRow,
+    RankedGroup,
+    XGBContractError,
+    XGBRankerConfig,
+    XGBRankerRCA,
+    build_ranker_groups,
 )
 
 __all__ = [
@@ -87,6 +98,7 @@ __all__ = [
     "evaluate_horizons",
     "evaluate_predictions",
     "rank_services",
+    "validate_prepared_sample_temporal",
     "BASELINE_SCHEMA_VERSION",
     "GraphBaseline",
     "GraphBaselineConfig",
@@ -94,4 +106,12 @@ __all__ = [
     "StatisticalBaseline",
     "StatisticalBaselineConfig",
     "baseline_configuration",
+    "XGB_SCHEMA_VERSION",
+    "CandidateFeatureExtractor",
+    "CandidateRow",
+    "RankedGroup",
+    "XGBContractError",
+    "XGBRankerConfig",
+    "XGBRankerRCA",
+    "build_ranker_groups",
 ]

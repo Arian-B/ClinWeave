@@ -344,6 +344,38 @@ configuration and separate random-chance references. Any future parameter
 selection must be performed using training and validation incidents only;
 held-out test access remains a deliberate later evaluation action.
 
+## Checkpoint 2.2C — XGBoost RCA ranking baseline
+
+`src/clinweave/ml/xgb_baseline.py` adapts the prepared causal sample contract
+to XGBoost ranking without changing graph construction or prepared artifacts.
+`CandidateFeatureExtractor` emits one fixed-dimensional row per canonical
+service containing latest masked node values, sequence summaries, temporal
+deltas, historical baseline means, observed-node indicators and measured
+incoming/outgoing edge summaries with masks.
+
+Missing measurements are excluded from aggregates and represented by zero only
+with an explicit mask column. Dynamic edge indices come exclusively from the
+prepared trace-derived graph. Feature names contain no incident IDs, scenario
+IDs, service names, fault fields, phase fields, split fields or target labels.
+
+For every horizon, seven rows form one pairwise-ranking group with one relevant
+row and six irrelevant rows. Models are fitted independently at 20, 40 and 60
+seconds. The default CPU configuration is conservative and single-threaded.
+A small deterministic configuration search uses incident-grouped
+cross-validation inside training only. Validation is used for development
+evaluation; the test partition is never loaded by the runner.
+
+`XGBRankerRCA.predict()` returns seven finite raw ranking scores in inventory
+order. These are not calibrated probabilities. Model directories contain one
+JSON model per horizon plus a manifest with feature schema, selected
+configurations, grouped-CV scores, provenance, fit timings and the explicit
+non-probability contract. Reload validates the schema before inference.
+
+The previously observed graph-statistical behavior that ranked `gateway` first
+in 19 of 21 incidents at 60 seconds is preserved as an observed gateway bias.
+It is not treated as a proven causal mechanism and is not modified by this
+checkpoint.
+
 ### Windows promotion and recovery
 
 Preparation serializes all files with closed `Path.write_text` handles before

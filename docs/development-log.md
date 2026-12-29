@@ -501,6 +501,37 @@ empty/dynamic graphs, determinism and label isolation.
 No raw artifacts, prepared datasets, collection code, Docker services or ML
 packages were modified or executed.
 
+## Checkpoint 2.2C — XGBoost RCA ranking baseline
+
+Added `src/clinweave/ml/xgb_baseline.py` with dependency-lazy XGBRanker
+integration. It constructs fixed-dimensional, mask-aware candidate rows for
+seven services, groups rows by incident and horizon, trains independent
+20/40/60-second pairwise models, performs deterministic grouped
+cross-validation within training, and supports model save/reload inference.
+
+Added `scripts/run_xgb_baseline.py` with bounded smoke and full
+train/validation-only execution modes. Outputs include model files, feature
+schema, selected hyperparameters, provenance, runtime measurements, grouped-CV
+records and horizon-specific evaluation results. The held-out test split is
+never loaded. Added synthetic tests for feature dimensions, missing masks,
+group construction, label isolation, chronology, deterministic extraction and
+optional model serialization/inference.
+
+No XGBoost training, dataset modification, dependency installation or live
+infrastructure operation was performed.
+
+## Checkpoint 2.2C — Temporal and fixture regression correction
+
+Strengthened the shared prepared-sample temporal validator to reject duplicate,
+out-of-order and overlapping windows, invalid per-step bounds, observations
+after the sample cutoff, and baseline/incident windows crossing the operational
+trigger. Updated the XGBoost adapter to reuse this validation. Corrected the
+synthetic tests to pass observed-node masks explicitly and to build valid
+20/40/60-second training samples for optional model save/reload coverage.
+
+No production ranking algorithm, prepared artifact, baseline result, Docker
+service or dependency was changed.
+
 ## Checkpoint 2.2A — Unified ML evaluation framework
 
 Added the dependency-free `src/clinweave/ml/evaluation.py` boundary for the

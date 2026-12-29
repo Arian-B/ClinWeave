@@ -134,6 +134,40 @@ runner evaluates each of the 20, 40 and 60 second horizons independently,
 never opens the test split, refuses to overwrite output, and writes a
 machine-readable manifest plus one result per baseline/split/horizon.
 
+## Checkpoint 2.2C — XGBoost ranking baseline
+
+The optional `src/clinweave/ml/xgb_baseline.py` implementation trains one
+`XGBRanker` with a pairwise ranking objective per horizon. Each incident and
+horizon becomes a group of seven candidate-service rows with exactly one
+relevant label. Candidate features contain only causal node telemetry,
+explicit masks, observed-node indicators, temporal summaries, historical
+baseline summaries and measured incoming/outgoing edge summaries.
+
+Bounded smoke experiment:
+
+```powershell
+$MLPy = ".\.venv-ml\Scripts\python.exe"
+& $MLPy -m scripts.run_xgb_baseline `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --output artifacts\xgb_results\checkpoint-2-2C-smoke `
+  --seed 20270107 `
+  --smoke
+```
+
+Full train/validation experiment:
+
+```powershell
+& $MLPy -m scripts.run_xgb_baseline `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --output artifacts\xgb_results\checkpoint-2-2C-full `
+  --seed 20270107
+```
+
+The runner never loads the held-out test split, refuses output overwrites and
+saves models, selected configurations, feature schema, provenance, runtime
+measurements and horizon-specific results. Ranking scores are raw model scores,
+not calibrated probabilities.
+
 ## Synthetic testbed deployment
 
 From PowerShell, run the following commands from this directory:
