@@ -128,6 +128,41 @@ class PreparedSample:
     incident_snapshot_ids: tuple[str, ...]
 
 
+def validate_prepared_sample_temporal(sample: PreparedSample) -> None:
+    """Validate strict causal ordering for a prepared variable-length sequence.
+
+    Windows may have gaps, which supports short baseline histories, but they
+    may not duplicate or overlap. The incident trigger separates historical
+    baseline windows from incident windows; every step remains within the
+    sample's analytical cutoff.
+    """
+    if sample.cutoff_utc < sample.incident_trigger_utc:
+        raise EvaluationContractError(f"sample cutoff precedes incident trigger: {sample.sample_id}")
+    if not sample.model_sequence:
+        raise EvaluationContractError(f"sample sequence is empty: {sample.sample_id}")
+    baseline_count = len(sample.baseline_snapshot_ids)
+    if baseline_count > len(sample.model_sequence):
+        raise EvaluationContractError(f"baseline metadata exceeds sequence length: {sample.sample_id}")
+    previous: PreparedGraphStep | None = None
+    for index, step in enumerate(sample.model_sequence):
+        if not step.window_start_utc < step.window_end_utc:
+            raise EvaluationContractError(f"invalid window bounds at step {index}: {sample.sample_id}")
+        if not step.window_start_utc <= step.analysis_cutoff_utc <= step.window_end_utc:
+            raise EvaluationContractError(f"analysis cutoff is outside its window at step {index}: {sample.sample_id}")
+        if step.window_end_utc > sample.cutoff_utc or step.analysis_cutoff_utc > sample.cutoff_utc:
+            raise EvaluationContractError(f"sample includes observations after its cutoff: {sample.sample_id}")
+        if index < baseline_count and step.window_end_utc > sample.incident_trigger_utc:
+            raise EvaluationContractError(f"baseline window crosses incident trigger: {sample.sample_id}")
+        if index >= baseline_count and step.window_start_utc < sample.incident_trigger_utc:
+            raise EvaluationContractError(f"incident window begins before incident trigger: {sample.sample_id}")
+        if previous is not None:
+            if step.window_start_utc <= previous.window_start_utc:
+                raise EvaluationContractError(f"duplicate or out-of-order windows: {sample.sample_id}")
+            if step.window_start_utc < previous.window_end_utc:
+                raise EvaluationContractError(f"overlapping windows: {sample.sample_id}")
+        previous = step
+
+
 def _parse_edge_index(payload: object, edge_count: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
     if not isinstance(payload, list) or len(payload) != 2:
         raise EvaluationContractError("edge_index must contain source and target rows")
@@ -277,8 +312,6 @@ class PreparedDatasetReader:
             if not isinstance(raw_steps, list) or not raw_steps:
                 raise EvaluationContractError(f"sample sequence is empty: {sample_id}")
             steps = tuple(_load_step(step, f"{sample_id}.steps[{index}]") for index, step in enumerate(raw_steps))
-            if any(current.window_start_utc < previous.window_start_utc for previous, current in zip(steps, steps[1:])):
-                raise EvaluationContractError(f"sample sequence is out of order: {sample_id}")
             target_service = label.get("target_service")
             target_index = label.get("target_service_index")
             if not isinstance(target_service, str) or target_service not in SERVICE_INDEX or not isinstance(target_index, int) or isinstance(target_index, bool) or target_index != SERVICE_INDEX[target_service]:
@@ -287,8 +320,7 @@ class PreparedDatasetReader:
             cutoff = _timestamp(metadata.get("cutoff_utc"), f"{sample_id}.cutoff")
             if cutoff < trigger or any(step.window_end_utc > cutoff or step.analysis_cutoff_utc > cutoff for step in steps):
                 raise EvaluationContractError(f"sample contains observations after its analytical cutoff: {sample_id}")
-            samples.append(
-                PreparedSample(
+            prepared_sample = PreparedSample(
                     sample_id=sample_id,
                     incident_id=incident_id,
                     split=split,
@@ -308,7 +340,8 @@ class PreparedDatasetReader:
                     baseline_snapshot_ids=tuple(str(value) for value in metadata.get("baseline_snapshot_ids", [])),
                     incident_snapshot_ids=tuple(str(value) for value in metadata.get("incident_snapshot_ids", [])),
                 )
-            )
+            validate_prepared_sample_temporal(prepared_sample)
+            samples.append(prepared_sample)
         incidents: dict[str, str] = {}
         for sample in samples:
             previous = incidents.setdefault(sample.incident_id, sample.split)
