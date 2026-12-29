@@ -376,6 +376,43 @@ in 19 of 21 incidents at 60 seconds is preserved as an observed gateway bias.
 It is not treated as a proven causal mechanism and is not modified by this
 checkpoint.
 
+## Checkpoint 2.3A — Temporal graph tensor preparation
+
+`src/clinweave/ml/tensor_adapter.py` is the optional PyTorch/PyG boundary for
+future GATv2-GRU work. It consumes only `PreparedSample` records after the
+shared causal validator has checked window bounds, chronology, non-overlap,
+trigger boundaries and analytical cutoffs. No raw telemetry, expected
+dependency manifest or held-out test data is accessed.
+
+For each causal step, the adapter creates:
+
+```text
+x                  [7, 60]       node values followed by availability masks
+observed_node_mask [7]
+edge_index         [2, E_t]      actual caller -> callee edges
+edge_attr          [E_t, 6]      edge values followed by masks
+```
+
+Each sequence remains a tuple of time-step graphs, so dynamic topology and
+variable baseline history are preserved. `collate_temporal_samples` batches
+each time index with PyG `Batch.from_data_list`; offsets are managed by PyG
+and a `time_padding_mask [B,T]` identifies absent padded time steps. Graph
+objects also retain `graph_batch`, `service_index`, `observed_node_mask` and
+edge masks. A padded time step has no graph object and is never confused with
+an unobserved service node. Empty edge sets use `[2,0]` and `[0,6]` tensors;
+no self-loops or reverse computational edges are added by this adapter.
+
+Labels (`target_service_index`) and metadata (incident ID, split, horizon,
+timestamps and cutoff) remain in a separate batch record. Absolute timestamps,
+service names, fault labels, severity, phase labels and partition membership
+are not tensor features. The adapter permits only train and validation samples
+and defaults to rejecting test access through `PreparedDatasetReader`.
+
+PyTorch and PyG are imported lazily. Healthcare services therefore remain
+dependency-free from this optional execution boundary. The adapter is a data
+contract only; it does not define or train GATv2, GRU, self-loops, reverse-edge
+message passing or any RCA model.
+
 ### Windows promotion and recovery
 
 Preparation serializes all files with closed `Path.write_text` handles before

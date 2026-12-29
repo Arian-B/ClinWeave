@@ -520,6 +520,26 @@ optional model serialization/inference.
 No XGBoost training, dataset modification, dependency installation or live
 infrastructure operation was performed.
 
+## Checkpoint 2.3A — Temporal graph tensor preparation
+
+Added the optional `src/clinweave/ml/tensor_adapter.py` boundary and
+`scripts/smoke_tensor_adapter.py`. The adapter converts validated causal
+samples into per-time-step PyG graphs with `[7,60]` node tensors, `[7]`
+observed-node masks, dynamic `[2,E_t]` edge indices and `[E_t,6]` edge
+attributes. It preserves caller-to-callee direction, empty edge sets,
+isolated nodes, missing-value masks and variable baseline history.
+
+Temporal collation uses explicit `[batch,time]` padding masks and PyG batch
+offsets; padded steps are distinct from missing service observations. Labels
+and metadata remain outside model tensors. Added tests for dimensions,
+variable-length padding, batch isolation, chronology, masks, empty graphs and
+label leakage. The previously uncommitted `evaluation.py` change was
+preserved; its shared validator now supplies strict temporal checks to this
+adapter as well as the XGBoost adapter.
+
+No tensor model, training, package installation, dataset modification or
+infrastructure operation was performed.
+
 ## Checkpoint 2.2C — Temporal and fixture regression correction
 
 Strengthened the shared prepared-sample temporal validator to reject duplicate,

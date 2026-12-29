@@ -168,6 +168,27 @@ saves models, selected configurations, feature schema, provenance, runtime
 measurements and horizon-specific results. Ranking scores are raw model scores,
 not calibrated probabilities.
 
+## Checkpoint 2.3A — Temporal graph tensor preparation
+
+The optional tensor adapter is isolated under `src/clinweave/ml/tensor_adapter.py`.
+It converts the validated causal sequences into typed PyTorch tensors while
+preserving seven-service node identity, masks, observed edges, timestamps and
+variable sequence lengths. Batch collation uses PyG `Data`/`Batch` objects per
+time step and a separate temporal padding mask; padding is never represented as
+missing service telemetry.
+
+Bounded shape-only smoke check:
+
+```powershell
+$MLPy = ".\.venv-ml\Scripts\python.exe"
+& $MLPy scripts\smoke_tensor_adapter.py `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --split validation `
+  --max-incidents 2
+```
+
+The smoke script does not train a model and does not open the test partition.
+
 ## Synthetic testbed deployment
 
 From PowerShell, run the following commands from this directory:

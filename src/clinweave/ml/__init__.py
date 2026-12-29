@@ -51,6 +51,17 @@ from .xgb_baseline import (
     XGBRankerRCA,
     build_ranker_groups,
 )
+from .tensor_adapter import (
+    TENSOR_SCHEMA_VERSION,
+    TensorAdapterError,
+    TensorGraphStep,
+    TensorSampleMetadata,
+    TensorTemporalBatch,
+    TensorTemporalSample,
+    collate_temporal_samples,
+    tensorize_sample,
+    tensorize_step,
+)
 
 __all__ = [
     "BASE_NODE_FEATURES",
@@ -114,4 +125,13 @@ __all__ = [
     "XGBRankerConfig",
     "XGBRankerRCA",
     "build_ranker_groups",
+    "TENSOR_SCHEMA_VERSION",
+    "TensorAdapterError",
+    "TensorGraphStep",
+    "TensorSampleMetadata",
+    "TensorTemporalBatch",
+    "TensorTemporalSample",
+    "collate_temporal_samples",
+    "tensorize_sample",
+    "tensorize_step",
 ]
