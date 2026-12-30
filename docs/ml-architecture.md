@@ -737,3 +737,37 @@ delete incomplete evidence or regenerate artifacts. The existing
 `incomplete_run.json` produced after a promotion-only failure is retained as
 evidence when the final manifest and all required artifacts are otherwise
 complete.
+
+## Checkpoint 2.5C — frozen registry and authorized final evaluation
+
+`src/clinweave/ml/model_registry.py` defines the versioned `2.5C-1` freeze
+manifest. It records the canonical twelve model identities in inventory order,
+source artifact paths and raw SHA-256 hashes, selected configurations, dataset
+and incident-split provenance, training-baseline normalization provenance, the
+code revision and the `2.5B-R` deterministic refit parity evidence. The
+standalone full GATv2-GRU is the model counted in the registry; the identical
+`full-gatv2-gru` ablation is recorded only as parity evidence and is not a
+thirteenth configuration.
+
+`load_and_verify_registry` re-hashes every model artifact and the prepared
+dataset manifest before inference. It rejects missing or modified checkpoints,
+duplicate/incomplete registries, unauthorized test claims and provenance drift.
+The freeze operation reads manifests and model files only; it never opens
+prepared test samples.
+
+`scripts/evaluate_frozen_models.py` is the sole final test-evaluation boundary.
+Its Python API and CLI require explicit authorization, then load the test
+partition exactly once through `PreparedDatasetReader(...,
+authorize_test=True)`. It performs inference only: no fitting, selection,
+normalization refitting, threshold adjustment or training occurs. Every model
+is evaluated independently at 20, 40 and 60 seconds with 21 unique incidents
+per horizon. The 60-second result is the predeclared primary comparison and
+20/40 seconds are secondary.
+
+The result contract contains incident-level ranked services, raw seven-service
+scores, runtime, model and dataset provenance, shared metrics, and Wilson 95%
+intervals for top-1/top-3. Paired bootstrap comparisons resample incidents
+within one horizon, so derived horizons from the same incident are never
+treated as independent observations. JSON and Markdown reports explicitly
+state the 21-incident synthetic-test limitation and the training-baseline
+normalization caveat.

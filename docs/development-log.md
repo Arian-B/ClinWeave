@@ -731,3 +731,21 @@ incomplete staging, successful finalization and destination protection.
 
 No model artifacts, raw telemetry, prepared datasets or campaign results were
 modified. No packages, experiments, containers, commits or pushes were used.
+
+## Checkpoint 2.5C — frozen model registry and held-out evaluation boundary
+
+Added `src/clinweave/ml/model_registry.py`, `src/clinweave/ml/final_evaluation.py`,
+`scripts/freeze_models.py` and `scripts/evaluate_frozen_models.py`. The freeze
+path validates the final dataset and incident split provenance, the 2.5B-R
+parity evidence, all canonical model artifacts and raw SHA-256 hashes. It
+freezes exactly twelve configurations and excludes the duplicate full ablation
+reference from the model count.
+
+The final runner has a deliberate authorization boundary. Without
+`--authorize-test-evaluation` it cannot load test data. With authorization it
+only loads the frozen registry and test partition, evaluates 21 incidents per
+horizon at 20/40/60 seconds, and writes immutable staged results with
+incident-level rankings, runtimes, shared metrics, Wilson intervals and paired
+bootstrap comparisons. It does not train, tune, refit normalization or modify
+any prior artifact. The real held-out evaluation was not executed in this
+checkpoint.
