@@ -69,6 +69,18 @@ from .gat_gru import (
     GATv2GRURCA,
     model_parameter_count,
 )
+from .training import (
+    TRAINING_SCHEMA_VERSION,
+    FoldAssignment,
+    HorizonTrainingResult,
+    TrainingConfig,
+    TrainingContractError,
+    build_incident_folds,
+    initial_search_configs,
+    load_trained_model,
+    predict_with_trained_model,
+    train_horizon,
+)
 
 __all__ = [
     "BASE_NODE_FEATURES",
@@ -146,4 +158,14 @@ __all__ = [
     "GATv2GRUConfig",
     "GATv2GRURCA",
     "model_parameter_count",
+    "TRAINING_SCHEMA_VERSION",
+    "FoldAssignment",
+    "HorizonTrainingResult",
+    "TrainingConfig",
+    "TrainingContractError",
+    "build_incident_folds",
+    "initial_search_configs",
+    "load_trained_model",
+    "predict_with_trained_model",
+    "train_horizon",
 ]

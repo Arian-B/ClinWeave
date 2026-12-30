@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from clinweave.ml.evaluation import PreparedGraphStep, PreparedLabel, PreparedSample, TestDataAccessError
+from clinweave.ml.evaluation import PreparedGraphStep, PreparedLabel, PreparedSample, TestDataAccessError as PreparedTestDataAccessError
 from clinweave.ml.inventory import SERVICES
 from clinweave.ml.tensor_adapter import TensorAdapterError, collate_temporal_samples, tensorize_sample
 
@@ -103,7 +103,7 @@ def test_labels_and_metadata_are_outside_graph_input_data():
 def test_test_partition_is_rejected():
     start = datetime(2027, 1, 1, tzinfo=UTC)
     test_sample = _sample("test", (_step(start),), split="test")
-    with pytest.raises(TestDataAccessError):
+    with pytest.raises(PreparedTestDataAccessError):
         tensorize_sample(test_sample)
 
 

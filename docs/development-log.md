@@ -557,6 +557,39 @@ deterministic evaluation and label/metadata isolation checks. PyTorch and
 PyTorch Geometric remain lazy optional imports, and no final dataset, test
 partition, model training, dependency installation or infrastructure was used.
 
+## Checkpoint 2.4 — Reproducible GATv2-GRU training pipeline
+
+Added `src/clinweave/ml/training.py` and `scripts/run_gat_gru.py`. The pipeline
+trains independent 20-, 40- and 60-second models with cross-entropy, AdamW,
+gradient clipping, bounded deterministic CPU execution and fixed batch order.
+Three incident-grouped folds are created exclusively from training incidents;
+selection uses mean fold MRR over three documented non-Cartesian configurations
+and refitting uses the median fold early-stopping epoch.
+
+Added safe CPU state-dictionary checkpoint loading, horizon-specific inference,
+fold/history/configuration serialization, shared train/validation evaluation,
+parameter-count and runtime metadata, no-overwrite output handling and
+incomplete staging evidence. Added synthetic regression coverage for fold
+isolation, training, early stopping, label separation, checkpoint reload,
+inference, non-finite loss rejection and held-out test access. Aliased the
+tensor-adapter test import of `TestDataAccessError` to remove its pytest
+collection warning.
+
+No final dataset training, held-out test access, dependency installation,
+container operation, artifact modification or prior-result modification was
+performed.
+
+## Checkpoint 2.4 fold-allocation correction
+
+Corrected incident-grouped CV allocation so sparse service/fault strata share a
+deterministic global fold cursor rather than restarting at fold zero for each
+stratum. This prevents singleton strata from concentrating in one validation
+fold and avoids empty training folds. Added regression coverage for sparse and
+imbalanced strata, invalid fold counts, and the planned 63-incident/
+21-stratum distribution, which yields three validation folds of 21 incidents
+and training folds of 42 incidents. Aliased the training test's imported
+`TestDataAccessError` to avoid pytest collection warnings.
+
 ## Checkpoint 2.2C — Temporal and fixture regression correction
 
 Strengthened the shared prepared-sample temporal validator to reject duplicate,

@@ -481,6 +481,87 @@ The synthetic smoke script performs one forward pass and backward pass on
 variable-length train/validation-shaped fixtures. It is not a dataset result
 and does not demonstrate RCA quality.
 
+## Checkpoint 2.4 — Reproducible GATv2-GRU training pipeline
+
+`src/clinweave/ml/training.py` and `scripts/run_gat_gru.py` provide the
+training boundary for the optional model. The reader loads only `train` and
+`validation`; no training, model selection, inference helper or test permits
+the held-out partition unless a future explicit evaluation checkpoint adds a
+separate authorization path. Every selected horizon has one sample per
+incident, and every training fold is formed from whole incident IDs so the
+20/40/60-second derived samples cannot cross fold boundaries.
+
+### Objective and deterministic training
+
+For a batch of causal temporal sequences, the supervised objective is ordinary
+seven-class cross-entropy:
+
+```text
+L = - mean_b log softmax(score_b)[target_service_b]
+```
+
+The optimizer is AdamW. Gradients are clipped to a maximum norm of `1.0` before
+each update. CPU execution uses a configured thread bound (default `1`),
+deterministic PyTorch algorithms, a fixed seed and sorted sample IDs with no
+implicit random batch shuffle. Dropout remains configurable in the model
+configuration. Non-finite losses or gradient norms fail the run explicitly.
+
+The bounded initial search is intentionally not a Cartesian grid:
+
+| Candidate | Hidden | Learning rate | Dropout |
+| --- | ---: | ---: | ---: |
+| 0 | 16 | 0.001 | 0.1 |
+| 1 | 32 | 0.001 | 0.2 |
+| 2 | 32 | 0.003 | 0.1 |
+
+Each candidate is evaluated with three deterministic, approximately
+target-stratified incident folds made from training incidents only. Fold
+early stopping monitors fold MRR with maximum 100 epochs and patience 15.
+Mean fold MRR is the primary selection criterion; exact ties choose the lower
+candidate index. The selected candidate is refit on all training incidents
+using the median of its fold best epochs as the epoch budget. External
+validation is evaluated only after refitting and never influences selection.
+
+Fold allocation stratifies by `(target service, fault type)` where those labels
+are available for controlled offline supervision. A single deterministic fold
+cursor continues across strata instead of restarting at fold zero for each
+stratum. This distributes singleton and sparse strata across folds, keeps fold
+sizes within one incident where feasible, and produces 21 validation and 42
+training incidents per fold for the planned 63-incident training partition
+(21 service/fault strata with three incidents each). Invalid fold counts and
+empty validation folds fail explicitly.
+
+The prepared normalization statistics were fitted once on all training
+baseline observations before this pipeline. They are reused unchanged inside
+every internal fold. Consequently, the CV values are valid comparative
+selection measurements under the frozen dataset contract, but they must not be
+described as unbiased fold-preprocessed estimates. A future stricter study may
+fit fold-local normalization, but that is outside this checkpoint.
+
+### Artifacts and loading
+
+Each complete output contains:
+
+```text
+<output>/
+  experiment_manifest.json
+  horizon-20s.json, horizon-40s.json, horizon-60s.json
+  models/gatv2-gru-20s.pt, ...
+  results/gatv2-gru-{train,validation}-{20,40,60}s.json
+```
+
+The state-dictionary checkpoints contain only primitive metadata and tensor
+weights. `load_trained_model` uses CPU `weights_only=True` loading, validates
+the training/model schema and horizon, reconstructs the declared architecture,
+and then loads the state dictionary. `predict_with_trained_model` accepts only
+train/validation `PreparedSample` objects and returns the shared seven-score
+`RCAOutput` mapping.
+
+The runner writes to a sibling `.tmp` directory, refuses existing outputs and
+preserves incomplete staging evidence after errors or interruption. It reports
+progress by horizon and epoch, and only promotes the final directory after all
+three horizon models and train/validation result files have been written.
+
 ### Windows promotion and recovery
 
 Preparation serializes all files with closed `Path.write_text` handles before

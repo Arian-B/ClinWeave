@@ -6,10 +6,9 @@ Failure prediction, forecasting, and anomaly detection are outside the core rese
 
 ## Current status
 
-Checkpoint 2.3B adds an optional edge-aware GATv2-GRU RCA model with a compact
-spatial encoder, shared service-level GRU and seven-service scoring head. It is
-synthetic-smoke-tested only; no final-dataset model training or held-out test
-access is performed by this checkpoint.
+Checkpoint 2.4 adds a reproducible, CPU-first GATv2-GRU training pipeline with
+incident-grouped cross-validation, horizon-specific models and train/validation
+evaluation. No held-out test data is accessed by the training runner.
 
 ## Checkpoint 2.2A — Unified ML evaluation framework
 
@@ -227,6 +226,71 @@ Run the dependency-gated model tests:
 
 The model imports PyTorch and PyTorch Geometric lazily and does not add either
 dependency to healthcare service images.
+
+## Checkpoint 2.4 — Reproducible GATv2-GRU training
+
+`src/clinweave/ml/training.py` trains independent models for 20, 40 and 60
+seconds. It uses cross-entropy over seven service logits, AdamW, gradient
+clipping at 1.0, deterministic CPU settings, bounded threads and fixed batch
+ordering. Three incident-grouped folds are used only within the training
+partition. The initial non-Cartesian search contains three configurations:
+
+```text
+hidden=16, learning_rate=0.001, dropout=0.1
+hidden=32, learning_rate=0.001, dropout=0.2
+hidden=32, learning_rate=0.003, dropout=0.1
+```
+
+Selection uses mean fold MRR with deterministic configuration-order tie
+breaking. The selected model is refit on all training incidents using the
+median fold early-stopping epoch as its bounded epoch budget. The prepared
+normalizer was fitted once using all training baselines, so internal CV scores
+are comparative model-selection measurements rather than unbiased
+fold-preprocessed estimates.
+
+Run the focused regression tests with the existing virtual environment:
+
+```powershell
+$Py = ".\.venv\Scripts\python.exe"
+& $Py -m pytest -q tests\test_ml_tensor_adapter.py tests\test_ml_gat_gru.py tests\test_ml_training.py
+```
+
+Bounded smoke training uses six incidents per split and a maximum of 20 epochs:
+
+```powershell
+$Py = ".\.venv\Scripts\python.exe"
+& $Py scripts\run_gat_gru.py `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --output artifacts\gat_gru_results\checkpoint-2-4-smoke `
+  --seed 20270107 `
+  --smoke
+```
+
+Full train/validation training uses the documented 100-epoch maximum and
+15-epoch patience:
+
+```powershell
+& $Py scripts\run_gat_gru.py `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --output artifacts\gat_gru_results\checkpoint-2-4-full `
+  --seed 20270107 `
+  --batch-size 8 `
+  --threads 1 `
+  --max-epochs 100 `
+  --patience 15
+```
+
+Outputs contain per-horizon state dictionaries, architecture and training
+configuration metadata, fold assignments, histories, parameter counts,
+runtime measurements, provenance and shared train/validation evaluation
+results. Existing output directories and incomplete `.tmp` runs are refused;
+failed runs leave their staging tree and `incomplete_run.json` as evidence.
+The runner never calls `PreparedDatasetReader.load("test")`.
+
+Cross-validation folds stratify by target service and fault type where
+available and carry one deterministic fold cursor across strata. The planned
+63 training incidents therefore produce three 21-incident validation folds
+and three 42-incident training folds without crossing incident boundaries.
 
 ## Synthetic testbed deployment
 
