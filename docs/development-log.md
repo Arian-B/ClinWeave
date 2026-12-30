@@ -622,3 +622,31 @@ the locally verified CPU stack (`torch==2.15.0+cpu`, `torch-geometric==2.8.1`,
 `xgboost==3.5.0`) with the explicit PyTorch CPU package index. Healthcare
 service dependencies and Docker configuration were unchanged. No packages,
 models, final test data, containers or experiments were used.
+
+## Checkpoint 2.5A — Development evaluation audit and stronger graph comparator
+
+Added `scripts/audit_ml_experiments.py`, a read-only development audit for the
+existing Checkpoint 2.2B, 2.2C and 2.4 train/validation artifacts. It verifies
+shared final-campaign provenance, 63/21 incident counts at each horizon,
+GATv2-GRU fold disjointness and coverage, completion metadata, test-access
+flags, and the XGBoost feature-name policy. The report includes aggregate
+per-service metrics, train/validation generalization gaps, GATv2-GRU
+convergence summaries, and the observed gateway preference. Historical
+artifacts contain aggregate metrics but no per-incident predictions, so paired
+incident analysis is reported as unavailable. An optional bounded `--recompute`
+mode can run existing models against train and validation only; it never opens
+the held-out test split.
+
+Added `DependencyAwareBaseline` as a separate comparator while preserving the
+original `GraphBaseline` and its historical results. The new score combines
+masked local statistical evidence with capped, degree-normalized corroboration
+from anomalous callers into a candidate callee. It uses only actual dynamic
+trace edges, does not accumulate downstream evidence into gateways, supports
+empty/dynamic graphs and isolated nodes, and keeps configuration/labels out of
+model inputs. `scripts/run_baselines.py` exposes it only through the explicit
+`--include-dependency-aware` option.
+
+Added regression tests for gateway-bias control, degree normalization and cap
+behavior, dynamic topology, label isolation, artifact auditing and leaky
+feature-name rejection. The existing raw telemetry, prepared dataset,
+baseline results, XGBoost models and GATv2-GRU models were not modified.

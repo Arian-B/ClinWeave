@@ -1,6 +1,12 @@
 from datetime import datetime, timedelta, timezone
 
-from clinweave.ml.baselines import GraphBaseline, RandomBaseline, StatisticalBaseline
+from clinweave.ml.baselines import (
+    DependencyAwareBaseline,
+    DependencyAwareBaselineConfig,
+    GraphBaseline,
+    RandomBaseline,
+    StatisticalBaseline,
+)
 from clinweave.ml.evaluation import PreparedGraphStep, PreparedLabel, PreparedSample
 from clinweave.ml.inventory import SERVICES
 from scripts.run_baselines import run_baselines
@@ -140,6 +146,83 @@ def test_baseline_does_not_use_supervised_label_or_ground_truth_fields():
     )
     baseline = GraphBaseline()
     assert baseline.predict(sample_a) == baseline.predict(sample_b)
+
+
+def test_dependency_aware_baseline_does_not_accumulate_downstream_gateway_evidence():
+    values = [[0.0] * 30 for _ in SERVICES]
+    masks = [[False] * 30 for _ in SERVICES]
+    for service_index in (0, 4, 5):
+        values[service_index][11] = 4.0
+        masks[service_index][11] = True
+    step = _step(
+        node_values=values,
+        node_masks=masks,
+        edges=((3, 0, 1.0), (3, 4, 1.0), (3, 5, 1.0)),
+    )
+    output = DependencyAwareBaseline().predict(_sample(step)).scores
+    # Gateway has no local evidence and must not receive a sum of its callees'
+    # evidence. The observed caller -> callee direction is retained.
+    assert output[3] == 0.0
+    assert output[0] > 0.0
+    assert output[4] > 0.0
+
+
+def test_dependency_aware_baseline_degree_normalizes_and_caps_rootward_support():
+    values = [[0.0] * 30 for _ in SERVICES]
+    masks = [[False] * 30 for _ in SERVICES]
+    values[3][11] = 4.0
+    masks[3][11] = True
+    step = _step(node_values=values, node_masks=masks, edges=((3, 4, 0.0),))
+    config = DependencyAwareBaselineConfig(
+        local_weight=0.0,
+        rootward_corroboration_weight=1.0,
+        edge_failure_weight=0.0,
+        max_rootward_corroboration=0.5,
+    )
+    output = DependencyAwareBaseline(config=config).predict(_sample(step)).scores
+    assert output[4] == 0.5
+    assert output[0] == 0.0
+
+
+def test_dependency_aware_baseline_uses_only_current_dynamic_edges_and_labels_are_ignored():
+    values = [[0.0] * 30 for _ in SERVICES]
+    masks = [[False] * 30 for _ in SERVICES]
+    values[4][11] = 4.0
+    masks[4][11] = True
+    current = _step(node_values=values, node_masks=masks, edges=())
+    sample_a = _sample(current, target="lab")
+    sample_b = PreparedSample(
+        sample_id=sample_a.sample_id,
+        incident_id=sample_a.incident_id,
+        split=sample_a.split,
+        horizon_seconds=sample_a.horizon_seconds,
+        incident_trigger_utc=sample_a.incident_trigger_utc,
+        cutoff_utc=sample_a.cutoff_utc,
+        model_sequence=sample_a.model_sequence,
+        label=PreparedLabel(
+            sample_id=sample_a.sample_id,
+            snapshot_id="different",
+            target_service="gateway",
+            target_service_index=SERVICES.index("gateway"),
+            fault_active=False,
+            fault_type="different",
+            severity=99.0,
+        ),
+        baseline_snapshot_ids=(),
+        incident_snapshot_ids=(),
+    )
+    baseline = DependencyAwareBaseline()
+    assert baseline.predict(sample_a) == baseline.predict(sample_b)
+    assert baseline.predict(sample_a).scores[3] == 0.0
+
+
+def test_dependency_aware_baseline_handles_empty_edges_and_isolated_nodes():
+    step = _step(observed=[True, False, True, False, True, False, True], edges=())
+    output = DependencyAwareBaseline().predict(_sample(step))
+    assert len(output.scores) == len(SERVICES)
+    assert output.scores[1] == 0.0
+    assert output.scores[3] == 0.0
+    assert all(score == 0.0 for score in output.scores)
 
 
 def test_runner_rejects_held_out_test_split_before_dataset_access(tmp_path):

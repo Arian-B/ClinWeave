@@ -6,9 +6,9 @@ Failure prediction, forecasting, and anomaly detection are outside the core rese
 
 ## Current status
 
-Checkpoint 2.4 adds a reproducible, CPU-first GATv2-GRU training pipeline with
-incident-grouped cross-validation, horizon-specific models and train/validation
-evaluation. No held-out test data is accessed by the training runner.
+Checkpoint 2.5A adds a read-only development evaluation audit and a separate
+dependency-aware statistical RCA comparator. Existing baseline and GATv2-GRU
+results remain unchanged, and no held-out test data is accessed.
 
 ## Checkpoint 2.2A — Unified ML evaluation framework
 
@@ -614,3 +614,59 @@ Scenario phases require both monotonic and recorded UTC elapsed durations to
 meet their configured length. A bounded real-time UTC guard handles small clock
 discrepancies; phases that remain short after the permitted overrun are marked
 invalid rather than receiving artificial timestamps.
+
+## Checkpoint 2.5A — Development evaluation audit and dependency-aware comparator
+
+`scripts/audit_ml_experiments.py` performs a read-only audit of the existing
+train/validation artifacts from Checkpoints 2.2B–2.4. It verifies shared
+dataset provenance, expected 63/21 incident counts, horizon coverage, GATv2-GRU
+fold isolation, completion metadata, and the absence of held-out test access.
+The report includes per-service metrics, train/validation gaps, convergence
+summaries, observed gateway bias, and feature-policy checks. Existing result
+files are never rewritten. Per-incident paired results remain unavailable
+because the historical artifacts contain aggregate metrics rather than
+serialized predictions.
+
+Run the audit without opening prepared sample files:
+
+```powershell
+$Py = ".\.venv\Scripts\python.exe"
+& $Py -m scripts.audit_ml_experiments `
+  --baseline-directory artifacts\baseline_results\checkpoint-2-2B-full `
+  --xgb-directory artifacts\xgb_results\checkpoint-2-2C-full `
+  --gat-directory artifacts\gat_gru_results\checkpoint-2-4-full `
+  --output artifacts\audits\checkpoint-2-5A-development.json
+```
+
+If the optional ML environment is available, `--recompute` performs bounded,
+read-only inference using only existing train and validation checkpoints; it
+still never loads the test partition:
+
+```powershell
+& $MLPy -m scripts.audit_ml_experiments `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --baseline-directory artifacts\baseline_results\checkpoint-2-2B-full `
+  --xgb-directory artifacts\xgb_results\checkpoint-2-2C-full `
+  --gat-directory artifacts\gat_gru_results\checkpoint-2-4-full `
+  --recompute `
+  --output artifacts\audits\checkpoint-2-5A-development-recomputed.json
+```
+
+The original `graph-statistical` baseline is unchanged. The separately named
+`dependency-aware-statistical` comparator uses local masked deviations plus
+degree-normalized, capped corroboration from anomalous callers into a callee.
+It does not sum downstream callee evidence into callers, which avoids an
+uncontrolled gateway bonus. It uses only current observed trace edges and can
+be included in a new baseline run:
+
+```powershell
+& $Py -m scripts.run_baselines `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --output artifacts\baseline_results\checkpoint-2-5A-smoke `
+  --seed 20270107 `
+  --max-incidents 5 `
+  --include-dependency-aware
+```
+
+No held-out metrics, retraining, dependency installation, container operation,
+or historical artifact modification is performed by these commands.

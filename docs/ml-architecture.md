@@ -575,3 +575,48 @@ samples. It checks the passed quality report, exact split sample counts,
 normalization statistics and the campaign/split/graph-schema provenance hashes
 before attempting the same bounded no-overwrite promotion. It is safe to rerun
 after a transient Windows lock is released.
+
+## Checkpoint 2.5A — development audit and dependency-aware comparator
+
+The development audit is implemented in `scripts/audit_ml_experiments.py`.
+It reads only aggregate result JSON, experiment manifests and horizon metadata
+from the existing baseline, XGBoost and GATv2-GRU runs. It verifies that all
+three runs share the final campaign provenance, that train/validation counts
+are 63/21 incidents for every horizon, that no artifact claims test access,
+and that GATv2-GRU validation folds are disjoint and cover the 63 training
+incidents. The report also serializes per-service metrics, gateway top-1
+counts, train-minus-validation gaps, convergence summaries and feature-policy
+checks. Existing reports are never overwritten. Historical artifacts do not
+contain per-incident predictions, so paired incident analysis is explicitly
+reported as unavailable.
+
+The optional `--recompute` mode loads only `train` and `validation` through
+the existing reader and runs the existing baseline, XGBoost and GATv2-GRU
+checkpoints read-only. It never calls the test loader and does not write model
+or dataset artifacts. Aggregate recomputation remains incident-count aware;
+per-incident paired results require a future explicitly versioned prediction
+serialization contract.
+
+The original `GraphBaseline` / `graph-statistical` comparator remains
+unchanged. `DependencyAwareBaseline` is a separate comparator. For a
+candidate callee `i` with observed callers `j -> i`, it computes:
+
+```text
+L_i = existing masked local statistical evidence
+C_i = min(cap, mean_j(L_j + edge_failure_weight * failure_rate_(j,i)))
+D_i = local_weight * L_i + rootward_corroboration_weight * C_i
+```
+
+Only actual trace-derived edges in the current snapshot are used. Incoming
+caller evidence is averaged, not summed, so node degree cannot create an
+unbounded score. Evidence from a node's callees is not added to that node;
+therefore a gateway with only downstream symptoms does not receive an
+automatic propagated bonus. Missing edge failure measurements use no failure
+term, and empty/dynamic graphs and isolated nodes remain valid.
+
+The comparator can be included in a new, non-overwriting baseline experiment
+with `scripts.run_baselines --include-dependency-aware`. Its parameters are
+configuration metadata, not model inputs, and must be selected from training
+incidents only if tuning is introduced later. The known gateway preference in
+the historical graph-statistical validation result remains an observed bias,
+not evidence of causality; existing results are preserved unchanged.

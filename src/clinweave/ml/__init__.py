@@ -34,6 +34,8 @@ from .evaluation import (
 )
 from .baselines import (
     BASELINE_SCHEMA_VERSION,
+    DependencyAwareBaseline,
+    DependencyAwareBaselineConfig,
     GraphBaseline,
     GraphBaselineConfig,
     RandomBaseline,
@@ -130,6 +132,8 @@ __all__ = [
     "rank_services",
     "validate_prepared_sample_temporal",
     "BASELINE_SCHEMA_VERSION",
+    "DependencyAwareBaseline",
+    "DependencyAwareBaselineConfig",
     "GraphBaseline",
     "GraphBaselineConfig",
     "RandomBaseline",

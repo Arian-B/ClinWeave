@@ -8,6 +8,7 @@ from pathlib import Path
 
 from clinweave.ml.baselines import (
     BASELINE_SCHEMA_VERSION,
+    DependencyAwareBaseline,
     GraphBaseline,
     RandomBaseline,
     StatisticalBaseline,
@@ -23,6 +24,7 @@ def run_baselines(
     seed: int = 0,
     splits: tuple[str, ...] = ("train", "validation"),
     max_incidents: int | None = None,
+    include_dependency_aware: bool = False,
 ) -> Path:
     destination = Path(output)
     if destination.exists():
@@ -34,7 +36,9 @@ def run_baselines(
 
     reader = PreparedDatasetReader(dataset)
     all_samples = {split: reader.load(split) for split in splits}
-    baselines = (RandomBaseline(seed), StatisticalBaseline(), GraphBaseline())
+    baselines = [RandomBaseline(seed), StatisticalBaseline(), GraphBaseline()]
+    if include_dependency_aware:
+        baselines.append(DependencyAwareBaseline())
     destination.mkdir(parents=True)
     records: list[dict[str, object]] = []
     for split, samples in all_samples.items():
@@ -65,6 +69,7 @@ def run_baselines(
         "splits": list(splits),
         "test_loaded": False,
         "max_incidents": max_incidents,
+        "include_dependency_aware": include_dependency_aware,
         "results": records,
         "theoretical_chance": RandomBaseline.theoretical_chance(),
     }
@@ -79,8 +84,20 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--split", action="append", choices=("train", "validation"), dest="splits")
     parser.add_argument("--max-incidents", type=int)
+    parser.add_argument(
+        "--include-dependency-aware",
+        action="store_true",
+        help="also evaluate the separate dependency-aware comparator",
+    )
     args = parser.parse_args()
-    run_baselines(args.dataset, args.output, seed=args.seed, splits=tuple(args.splits or ("train", "validation")), max_incidents=args.max_incidents)
+    run_baselines(
+        args.dataset,
+        args.output,
+        seed=args.seed,
+        splits=tuple(args.splits or ("train", "validation")),
+        max_incidents=args.max_incidents,
+        include_dependency_aware=args.include_dependency_aware,
+    )
     return 0
 
 

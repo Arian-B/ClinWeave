@@ -186,6 +186,90 @@ class GraphBaseline:
         return RCAOutput(self.scores(sample.model_sequence[-1]))
 
 
+@dataclass(frozen=True)
+class DependencyAwareBaselineConfig:
+    """Configuration for the bounded dependency-aware comparator.
+
+    The comparator deliberately does not propagate callee evidence upstream.
+    Instead, it uses masked local evidence and degree-normalized corroboration
+    from anomalous callers into a candidate callee. This makes a node with
+    only downstream symptoms retain its local score without accumulating an
+    unbounded gateway bonus.
+    """
+
+    local_weight: float = 1.0
+    rootward_corroboration_weight: float = 0.75
+    edge_failure_weight: float = 0.25
+    max_rootward_corroboration: float = 1.0
+    name: str = "dependency-aware-statistical"
+
+    def __post_init__(self) -> None:
+        weights = (
+            self.local_weight,
+            self.rootward_corroboration_weight,
+            self.edge_failure_weight,
+            self.max_rootward_corroboration,
+        )
+        if any(weight < 0 for weight in weights):
+            raise ValueError("dependency-aware weights and bounds cannot be negative")
+        if self.local_weight == 0.0 and self.rootward_corroboration_weight == 0.0:
+            raise ValueError("at least one dependency-aware score weight is required")
+
+
+class DependencyAwareBaseline:
+    """Bounded, direction-aware statistical RCA comparator.
+
+    Observed edges are caller -> callee. For each candidate callee ``i``,
+    rootward corroboration is the mean of masked local evidence from its
+    observed callers, optionally strengthened by measured incoming-edge
+    failure. The mean is degree-normalized and capped. No evidence is summed
+    from a node's callees, so a gateway cannot accumulate a score merely by
+    having many downstream dependencies. Empty or changing edge sets are
+    handled per snapshot and no expected-topology edge is introduced.
+    """
+
+    def __init__(
+        self,
+        statistical_config: StatisticalBaselineConfig | None = None,
+        config: DependencyAwareBaselineConfig | None = None,
+    ) -> None:
+        self.statistical = StatisticalBaseline(statistical_config)
+        self.config = config or DependencyAwareBaselineConfig()
+        self.name = self.config.name
+
+    def scores(self, step: PreparedGraphStep) -> tuple[float, ...]:
+        local = self.statistical.scores(step)
+        incoming: list[list[float]] = [[] for _ in SERVICES]
+        for edge_number, (source, target) in enumerate(zip(*step.edge_index)):
+            if source < 0 or target < 0 or source >= len(SERVICES) or target >= len(SERVICES):
+                continue
+            if not step.observed_node_mask[target]:
+                continue
+            evidence = local[source]
+            if edge_number < len(step.edge_masks) and step.edge_masks[edge_number][2]:
+                failure = min(abs(step.edge_values[edge_number][2]), 1.0)
+                evidence += self.config.edge_failure_weight * failure
+            incoming[target].append(evidence)
+
+        scores: list[float] = []
+        for node_index, local_score in enumerate(local):
+            if not step.observed_node_mask[node_index]:
+                scores.append(0.0)
+                continue
+            corroboration = sum(incoming[node_index]) / len(incoming[node_index]) if incoming[node_index] else 0.0
+            corroboration = min(corroboration, self.config.max_rootward_corroboration)
+            scores.append(
+                self.config.local_weight * local_score
+                + self.config.rootward_corroboration_weight * corroboration
+            )
+        return tuple(scores)
+
+    def predict(self, sample: PreparedSample) -> RCAOutput:
+        if not sample.model_sequence:
+            raise ValueError("RCA sample has no causal graph steps")
+        return RCAOutput(self.scores(sample.model_sequence[-1]))
+
+
 def baseline_configuration(baseline: RCABaseline) -> dict[str, object]:
     """Return reproducible, label-free configuration metadata for a baseline."""
     if isinstance(baseline, RandomBaseline):
@@ -198,5 +282,13 @@ def baseline_configuration(baseline: RCABaseline) -> dict[str, object]:
             "statistical": baseline_configuration(baseline.statistical),
             "graph": vars(baseline.config),
             "edge_direction": "source_caller_to_target_callee; downstream evidence propagates upstream",
+        }
+    if isinstance(baseline, DependencyAwareBaseline):
+        return {
+            "name": baseline.name,
+            "statistical": baseline_configuration(baseline.statistical),
+            "dependency_aware": vars(baseline.config),
+            "edge_direction": "source_caller_to_target_callee; caller evidence corroborates the callee",
+            "propagation_policy": "no downstream accumulation; incoming evidence is degree-normalized and capped",
         }
     raise TypeError(f"unsupported baseline: {type(baseline).__name__}")
