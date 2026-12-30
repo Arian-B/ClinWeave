@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+# Support both module and direct script execution from a source checkout.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = PROJECT_ROOT / "src"
+for _path in (PROJECT_ROOT, SRC_ROOT):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 from clinweave.ml.baselines import (
     DependencyAwareBaseline,
@@ -22,7 +31,7 @@ from clinweave.ml.final_evaluation import markdown_report, metric_confidence_int
 from clinweave.ml.model_registry import FROZEN_MODEL_IDS, RegistryError, frozen_model_entry, load_and_verify_registry, sha256_file
 from clinweave.ml.training import load_trained_model, predict_with_trained_model
 from clinweave.ml.xgb_baseline import XGBRankerRCA
-from scripts.experiment_promotion import promote_experiment_staging
+from scripts.experiment_promotion import promote_experiment_staging, resolve_repository_path
 from scripts.run_ablations import load_ablation_checkpoint
 
 
@@ -35,8 +44,22 @@ def _json(path: Path, payload: Any) -> None:
 
 
 def _repo_path(value: str, root: Path) -> Path:
-    path = Path(value)
-    return path if path.is_absolute() else root / path
+    return resolve_repository_path(value, base_dir=root)
+
+
+def _code_revision(root: Path) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+    return result.stdout.strip() or "unavailable"
 
 
 def _baseline(entry: dict[str, Any]) -> Any:
@@ -65,18 +88,18 @@ def _predictor(entry: dict[str, Any], horizon: int, repo_root: Path) -> Callable
     kind = entry["kind"]
     if kind == "baseline":
         baseline = _baseline(entry)
-        return lambda samples: {sample.sample_id: baseline.predict(sample) for sample in samples}
+        return lambda samples: {sample.sample_id: baseline.predict(sample, authorize_test=True) for sample in samples}
     if kind == "xgboost":
         model = XGBRankerRCA.load(_repo_path(entry["model_directory"], repo_root))
-        return lambda samples: {sample.sample_id: model.predict(sample) for sample in samples}
+        return lambda samples: {sample.sample_id: model.predict(sample, authorize_test=True) for sample in samples}
     if kind == "gatv2-gru":
         checkpoint = _repo_path(entry["checkpoints"][str(horizon)], repo_root)
         model, _ = load_trained_model(checkpoint, expected_horizon=horizon)
-        return lambda samples: predict_with_trained_model(model, samples)
+        return lambda samples: predict_with_trained_model(model, samples, authorize_test=True)
     if kind == "ablation":
         checkpoint = _repo_path(entry["checkpoints"][str(horizon)], repo_root)
         model, _ = load_ablation_checkpoint(checkpoint, expected_variant=entry["variant"], expected_horizon=horizon)
-        return lambda samples: predict_with_trained_model(model, samples)
+        return lambda samples: predict_with_trained_model(model, samples, authorize_test=True)
     raise RegistryError(f"unsupported frozen model kind: {kind}")
 
 
@@ -143,7 +166,7 @@ def evaluate_frozen_models(
     dataset_manifest_path = dataset_root / "dataset_manifest.json"
     if not dataset_manifest_path.is_file() or sha256_file(dataset_manifest_path) != frozen["dataset"].get("manifest_sha256"):
         raise RegistryError("evaluation dataset does not match the frozen dataset manifest")
-    split_path = Path(frozen["split_provenance"]["split_manifest"]["path"])
+    split_path = _repo_path(frozen["split_provenance"]["split_manifest"]["path"], root)
     reader = PreparedDatasetReader(dataset_root, split_manifest_path=split_path)
     # This is the sole authorized test boundary in the project runner.
     test_samples = reader.load("test", authorize_test=True)
@@ -157,6 +180,7 @@ def evaluate_frozen_models(
         by_horizon[horizon] = selected
 
     staging.mkdir(parents=True)
+    evaluation_revision = _code_revision(root)
     manifest = {
         "schema_version": EVALUATION_SCHEMA_VERSION,
         "status": "incomplete",
@@ -165,6 +189,8 @@ def evaluate_frozen_models(
         "registry_path": str(registry),
         "dataset_path": str(dataset),
         "registry_manifest_sha256": sha256_file(_repo_path(registry, root) / "freeze_manifest.json" if _repo_path(registry, root).is_dir() else _repo_path(registry, root)),
+        "registry_code_revision": frozen.get("code_revision"),
+        "evaluation_code_revision": evaluation_revision,
         "model_ids": list(FROZEN_MODEL_IDS),
         "horizons_seconds": list(HORIZONS_SECONDS),
         "primary_horizon_seconds": 60,
@@ -193,6 +219,7 @@ def evaluate_frozen_models(
                 "horizon_seconds": horizon,
                 "configuration": entry.get("configuration"),
                 "model_provenance": {"registry_model_entry": entry, "registry_code_revision": frozen.get("code_revision")},
+                "evaluation_code_revision": evaluation_revision,
                 "dataset_provenance": frozen.get("dataset", {}).get("provenance"),
                 "runtime_seconds": runtime,
                 "metrics": metrics,

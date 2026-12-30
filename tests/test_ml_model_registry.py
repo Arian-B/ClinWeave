@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from clinweave.ml.model_registry import FROZEN_MODEL_IDS, RegistryError, load_and_verify_registry
+from clinweave.ml.model_registry import (
+    FROZEN_MODEL_IDS,
+    RegistryError,
+    load_and_verify_registry,
+    repository_root,
+    resolve_repository_path,
+)
 
 
 def _write(path: Path, payload):
@@ -55,3 +61,26 @@ def test_registry_verification_rejects_duplicate_or_missing_model(tmp_path):
     _write(registry, manifest)
     with pytest.raises(RegistryError, match="exactly the required twelve"):
         load_and_verify_registry(registry, repo_root=tmp_path)
+
+
+def test_registry_repository_root_is_not_the_src_directory():
+    assert repository_root() == Path(__file__).resolve().parents[1]
+    assert repository_root().name != "src"
+
+
+def test_registry_paths_accept_windows_separators_and_are_cwd_independent(tmp_path, monkeypatch):
+    registry = _minimal_registry(tmp_path)
+    other = tmp_path / "different-working-directory"
+    other.mkdir()
+    monkeypatch.chdir(other)
+
+    resolved = resolve_repository_path(r"registry\freeze_manifest.json", repo_root=tmp_path)
+    assert resolved == registry
+    loaded = load_and_verify_registry(r"registry\freeze_manifest.json", repo_root=tmp_path)
+    assert tuple(model["model_id"] for model in loaded["models"]) == FROZEN_MODEL_IDS
+
+
+def test_registry_accepts_directory_or_manifest_path(tmp_path):
+    registry = _minimal_registry(tmp_path)
+    assert load_and_verify_registry(registry.parent, repo_root=tmp_path)["status"] == "frozen"
+    assert load_and_verify_registry(registry, repo_root=tmp_path)["status"] == "frozen"

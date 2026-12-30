@@ -13,7 +13,7 @@ import random
 from dataclasses import dataclass
 from typing import Protocol
 
-from .evaluation import PreparedGraphStep, PreparedSample, RCAOutput
+from .evaluation import PreparedGraphStep, PreparedSample, RCAOutput, validate_inference_access
 from .inventory import SERVICES
 
 
@@ -23,7 +23,7 @@ BASELINE_SCHEMA_VERSION = "2.2B-1"
 class RCABaseline(Protocol):
     name: str
 
-    def predict(self, sample: PreparedSample) -> RCAOutput:
+    def predict(self, sample: PreparedSample, *, authorize_test: bool = False) -> RCAOutput:
         """Return seven finite scores in canonical inventory order."""
 
 
@@ -34,7 +34,8 @@ class RandomBaseline:
     seed: int = 0
     name: str = "uniform-random"
 
-    def predict(self, sample: PreparedSample) -> RCAOutput:
+    def predict(self, sample: PreparedSample, *, authorize_test: bool = False) -> RCAOutput:
+        validate_inference_access(sample, authorize_test=authorize_test)
         # A stable digest avoids Python's process-randomized hash and makes the
         # result independent of filesystem ordering or execution parallelism.
         digest = hashlib.sha256(f"{self.seed}:{sample.sample_id}".encode("utf-8")).digest()
@@ -123,7 +124,8 @@ class StatisticalBaseline:
             for node_index in range(len(SERVICES))
         )
 
-    def predict(self, sample: PreparedSample) -> RCAOutput:
+    def predict(self, sample: PreparedSample, *, authorize_test: bool = False) -> RCAOutput:
+        validate_inference_access(sample, authorize_test=authorize_test)
         if not sample.model_sequence:
             raise ValueError("RCA sample has no causal graph steps")
         return RCAOutput(self.scores(sample.model_sequence[-1]))
@@ -180,7 +182,8 @@ class GraphBaseline:
             propagated = current
         return tuple(propagated)
 
-    def predict(self, sample: PreparedSample) -> RCAOutput:
+    def predict(self, sample: PreparedSample, *, authorize_test: bool = False) -> RCAOutput:
+        validate_inference_access(sample, authorize_test=authorize_test)
         if not sample.model_sequence:
             raise ValueError("RCA sample has no causal graph steps")
         return RCAOutput(self.scores(sample.model_sequence[-1]))
@@ -264,7 +267,8 @@ class DependencyAwareBaseline:
             )
         return tuple(scores)
 
-    def predict(self, sample: PreparedSample) -> RCAOutput:
+    def predict(self, sample: PreparedSample, *, authorize_test: bool = False) -> RCAOutput:
+        validate_inference_access(sample, authorize_test=authorize_test)
         if not sample.model_sequence:
             raise ValueError("RCA sample has no causal graph steps")
         return RCAOutput(self.scores(sample.model_sequence[-1]))

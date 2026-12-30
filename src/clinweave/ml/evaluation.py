@@ -34,6 +34,12 @@ class TestDataAccessError(EvaluationContractError):
     """Raised when test data is requested without explicit authorization."""
 
 
+def validate_inference_access(sample: "PreparedSample", *, authorize_test: bool = False) -> None:
+    """Default-deny held-out inference outside the final evaluation boundary."""
+    if sample.split == "test" and not authorize_test:
+        raise TestDataAccessError("inference cannot consume the held-out test split")
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))

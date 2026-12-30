@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -42,6 +43,28 @@ class RegistryError(ValueError):
     """Raised when a freeze manifest or canonical model artifact is unsafe."""
 
 
+def repository_root() -> Path:
+    """Return the repository root for an installed-from-source checkout.
+
+    ``model_registry.py`` is four levels below the repository root:
+    ``<repo>/src/clinweave/ml/model_registry.py``.  Keeping this resolution
+    here makes registry paths independent of the caller's working directory.
+    """
+    return Path(__file__).resolve().parents[3]
+
+
+def resolve_repository_path(value: Path | str, *, repo_root: Path | None = None) -> Path:
+    """Resolve repository-relative paths using host-independent separators."""
+    text = os.fspath(value)
+    if os.name != "nt" and "\\" in text:
+        text = text.replace("\\", "/")
+    candidate = Path(text)
+    root = (repo_root or repository_root()).resolve()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    return candidate.resolve()
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     try:
@@ -64,8 +87,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _repo_path(value: Path | str, repo_root: Path) -> Path:
-    path = Path(value)
-    return path if path.is_absolute() else repo_root / path
+    return resolve_repository_path(value, repo_root=repo_root)
 
 
 def _relative(path: Path, repo_root: Path) -> str:
@@ -299,7 +321,7 @@ def freeze_model_registry(
     checkpoint_details: Callable[[Path], dict[str, str]] | None = None,
 ) -> Path:
     """Freeze the twelve canonical models without loading prepared test data."""
-    root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+    root = (repo_root or repository_root()).resolve()
     destination = _repo_path(output, root)
     staging = destination.with_name(destination.name + ".tmp")
     if destination.exists() or staging.exists():
@@ -360,7 +382,7 @@ def freeze_model_registry(
 
 def load_and_verify_registry(path: Path | str, *, repo_root: Path | None = None) -> dict[str, Any]:
     """Verify the freeze manifest and every referenced artifact hash."""
-    root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+    root = (repo_root or repository_root()).resolve()
     manifest_path = _repo_path(path, root)
     if manifest_path.is_dir():
         manifest_path /= REGISTRY_FILENAME

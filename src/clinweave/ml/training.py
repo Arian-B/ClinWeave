@@ -356,8 +356,14 @@ def _train_epoch(model: GATv2GRURCA, samples: tuple[PreparedSample, ...], config
     return sum(losses) / len(losses)
 
 
-def _predict(model: GATv2GRURCA, samples: tuple[PreparedSample, ...], batch_size: int) -> dict[str, RCAOutput]:
-    if any(sample.split == "test" for sample in samples):
+def _predict(
+    model: GATv2GRURCA,
+    samples: tuple[PreparedSample, ...],
+    batch_size: int,
+    *,
+    authorize_test: bool = False,
+) -> dict[str, RCAOutput]:
+    if not authorize_test and any(sample.split == "test" for sample in samples):
         raise TestDataAccessError("prediction cannot consume the held-out test split")
     torch = _torch()
     outputs: dict[str, RCAOutput] = {}
@@ -757,12 +763,18 @@ def load_trained_model(path: Path | str, *, expected_horizon: int | None = None)
     return model, {"horizon_seconds": horizon, "architecture_config": dict(config_payload), "schema_version": payload["schema_version"]}
 
 
-def predict_with_trained_model(model: GATv2GRURCA, samples: Iterable[PreparedSample], *, batch_size: int = 8) -> dict[str, RCAOutput]:
-    """Run inference on train/validation samples only."""
+def predict_with_trained_model(
+    model: GATv2GRURCA,
+    samples: Iterable[PreparedSample],
+    *,
+    batch_size: int = 8,
+    authorize_test: bool = False,
+) -> dict[str, RCAOutput]:
+    """Run inference, defaulting to train/validation samples only."""
     sample_tuple = tuple(sorted(samples, key=lambda item: item.sample_id))
-    if any(sample.split == "test" for sample in sample_tuple):
+    if not authorize_test and any(sample.split == "test" for sample in sample_tuple):
         raise TestDataAccessError("inference cannot consume the held-out test split")
-    return _predict(model, sample_tuple, batch_size)
+    return _predict(model, sample_tuple, batch_size, authorize_test=authorize_test)
 
 
 def save_json(path: Path | str, payload: Mapping[str, object]) -> None:

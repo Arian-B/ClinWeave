@@ -23,6 +23,7 @@ from .evaluation import (
     PreparedSample,
     RCAOutput,
     rank_services,
+    validate_inference_access,
     validate_prepared_sample_temporal,
 )
 from .inventory import SERVICES
@@ -343,7 +344,8 @@ class XGBRankerRCA:
             self.fit_seconds[horizon] = time.perf_counter() - started
         return self
 
-    def predict(self, sample: PreparedSample) -> RCAOutput:
+    def predict(self, sample: PreparedSample, *, authorize_test: bool = False) -> RCAOutput:
+        validate_inference_access(sample, authorize_test=authorize_test)
         model = self.models.get(sample.horizon_seconds)
         if model is None:
             raise XGBContractError(f"model is not fitted for horizon {sample.horizon_seconds}")

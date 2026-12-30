@@ -7,7 +7,16 @@ test samples or trains a model.
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
+
+# Support both ``python -m scripts.freeze_models`` and direct execution from a
+# source checkout without requiring an editable installation first.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = PROJECT_ROOT / "src"
+for _path in (PROJECT_ROOT, SRC_ROOT):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 from clinweave.ml.model_registry import freeze_model_registry
 from scripts.experiment_promotion import _checkpoint_details
