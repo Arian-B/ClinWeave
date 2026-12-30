@@ -620,3 +620,57 @@ configuration metadata, not model inputs, and must be selected from training
 incidents only if tuning is introduced later. The known gateway preference in
 the historical graph-statistical validation result remains an observed bias,
 not evidence of causality; existing results are preserved unchanged.
+
+## Checkpoint 2.5B — controlled ablations
+
+The ablation layer is an in-memory adapter over `PreparedSample`; it does not
+rewrite normalized samples, graph snapshots or raw telemetry. Its modality map
+is keyed by the declared `BASE_NODE_FEATURES` names in `contracts.py`. The two
+baseline-derived channels for every base feature inherit that feature's
+modality. An ablation clears excluded node values and masks, then rebuilds the
+fixed-width `node_features` array. For a modality-removal control, the
+`observed_node_mask` is recomputed from retained masks so availability from an
+excluded signal cannot leak into the model.
+
+| Variant | Input change | Architecture change |
+| --- | --- | --- |
+| `full-gatv2-gru` | none | reference control |
+| `gru-only` | none | `use_spatial_encoder=False` |
+| `gatv2-only` | none | `use_temporal_encoder=False`; final causal step is used |
+| `without-edge-attributes` | edge indices retained; edge values/masks cleared | none |
+| `without-application-logs` | log base and derived channels cleared | none |
+| `without-traces` | trace channels cleared; all observed edges removed | none |
+| `metrics-only` | log and trace channels cleared; all observed edges removed | none |
+
+No expected dependency manifest is consulted. Removing the recurrent encoder
+does not mean that all historical information is removed: baseline-relative
+features and the preceding sequence remain available to the final-step
+representation. The model still returns seven raw logits in canonical service
+order, including for unobserved services.
+
+`scripts/run_ablations.py` reads only train and validation samples and the
+selected configuration plus refit epoch budget from
+`artifacts/gat_gru_results/checkpoint-2-4-full`. Every variant is retrained
+from scratch with the same incident membership, sorted batch order, seed
+convention and per-horizon epoch budget. Thus results measure component
+contribution under matched settings, not independently optimized variant
+performance. Each output serializes source hashes, settings, architecture,
+loss history, parameter count, runtime, aggregate metrics and paired
+incident-level prediction records. Scores are not probabilities.
+
+The output is immutable and train/validation-only:
+
+```text
+<output>/
+  experiment_manifest.json
+  comparative_report.json
+  variants/<variant>/
+    horizon-{20,40,60}s.json
+    models/<variant>-{20,40,60}s.pt
+    results/<variant>-{train,validation}-{20,40,60}s.json
+    predictions/<variant>-{train,validation}-{20,40,60}s.json
+```
+
+An existing destination or staging directory fails fast, while an incomplete
+staging tree is preserved as evidence. The ablation runner does not load the
+held-out test partition and does not alter previous model or result files.

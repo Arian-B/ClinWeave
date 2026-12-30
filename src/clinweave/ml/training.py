@@ -142,6 +142,38 @@ class HorizonTrainingResult:
         }
 
 
+@dataclass(frozen=True)
+class FixedHorizonTrainingResult:
+    """One deterministic refit used by matched architecture ablations.
+
+    Unlike :class:`HorizonTrainingResult`, this deliberately does not perform
+    a new search or cross-validation.  The caller supplies the already
+    selected Checkpoint 2.4 configuration and epoch budget so every ablation
+    is compared under the same training policy.
+    """
+
+    horizon_seconds: int
+    model: GATv2GRURCA
+    training_config: TrainingConfig
+    history: tuple[EpochRecord, ...]
+    epoch_budget: int
+    parameter_count: int
+    runtime_seconds: float
+
+    def metadata(self) -> dict[str, object]:
+        return {
+            "schema_version": TRAINING_SCHEMA_VERSION,
+            "model_schema_version": GAT_GRU_SCHEMA_VERSION,
+            "horizon_seconds": self.horizon_seconds,
+            "training_config": self.training_config.as_dict(),
+            "epoch_budget": self.epoch_budget,
+            "history": [record.as_dict() for record in self.history],
+            "parameter_count": self.parameter_count,
+            "runtime_seconds": self.runtime_seconds,
+            "services": list(SERVICES),
+        }
+
+
 def initial_search_configs(
     *,
     seed: int = 0,
@@ -289,13 +321,27 @@ def _predict(model: GATv2GRURCA, samples: tuple[PreparedSample, ...], batch_size
     return outputs
 
 
-def _start_model(config: TrainingConfig) -> GATv2GRURCA:
+def _start_model(config: TrainingConfig, model_overrides: Mapping[str, object] | None = None) -> GATv2GRURCA:
+    architecture = {
+        "hidden_dim": config.hidden_dim,
+        "dropout": config.dropout,
+        "random_seed": config.seed,
+    }
+    if model_overrides:
+        allowed = {
+            "reverse_message_direction",
+            "use_spatial_encoder",
+            "use_temporal_encoder",
+            "use_edge_attributes",
+            "use_feature_masks",
+            "use_observed_node_mask",
+        }
+        unknown = set(model_overrides) - allowed
+        if unknown:
+            raise TrainingContractError(f"unsupported model override(s): {sorted(unknown)}")
+        architecture.update(model_overrides)
     model = GATv2GRURCA(
-        GATv2GRUConfig(
-            hidden_dim=config.hidden_dim,
-            dropout=config.dropout,
-            random_seed=config.seed,
-        )
+        GATv2GRUConfig(**architecture)
     )
     torch = _torch()
     model._active_optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
@@ -309,13 +355,14 @@ def _fit_with_validation(
     config: TrainingConfig,
     *,
     progress: Callable[[str], None] | None = None,
+    model_overrides: Mapping[str, object] | None = None,
 ) -> tuple[GATv2GRURCA, tuple[EpochRecord, ...], int, float]:
     if not train_samples or any(sample.horizon_seconds != horizon_seconds for sample in train_samples):
         raise TrainingContractError("training samples do not match the requested horizon")
     if validation_samples is not None and not validation_samples:
         raise TrainingContractError("validation fold is empty")
     torch = _torch()
-    model = _start_model(config)
+    model = _start_model(config, model_overrides)
     best_state: dict[str, Any] | None = None
     best_mrr = float("-inf")
     best_epoch = 0
@@ -405,6 +452,57 @@ def train_horizon(
         fold_results=selected_fold_results,
         refit_history=refit_history,
         refit_epoch_budget=refit_epochs,
+        parameter_count=model.parameter_count(),
+        runtime_seconds=time.perf_counter() - started,
+    )
+
+
+def train_fixed_horizon(
+    samples: Iterable[PreparedSample],
+    horizon_seconds: int,
+    *,
+    config: TrainingConfig,
+    epoch_budget: int,
+    model_overrides: Mapping[str, object] | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> FixedHorizonTrainingResult:
+    """Refit one horizon with a frozen Checkpoint 2.4 configuration.
+
+    This is intentionally separate from :func:`train_horizon`: ablation
+    variants must not select different settings or use validation for tuning.
+    Only training-partition samples are accepted and the sample order remains
+    the stable sample-id order used by the original trainer.
+    """
+    if horizon_seconds not in HORIZONS_SECONDS:
+        raise TrainingContractError(f"unsupported horizon: {horizon_seconds}")
+    if not isinstance(epoch_budget, int) or isinstance(epoch_budget, bool) or epoch_budget <= 0:
+        raise TrainingContractError("epoch_budget must be a positive integer")
+    sample_tuple = tuple(sorted(samples, key=lambda item: item.sample_id))
+    if not sample_tuple or any(sample.split != "train" for sample in sample_tuple):
+        raise TrainingContractError("fixed horizon training requires training-partition samples only")
+    if any(sample.horizon_seconds != horizon_seconds for sample in sample_tuple):
+        raise TrainingContractError("mixed horizons passed to train_fixed_horizon")
+    if len({sample.incident_id for sample in sample_tuple}) != len(sample_tuple):
+        raise TrainingContractError("fixed horizon training requires one sample per incident")
+    configure_cpu_runtime(config.seed, config.threads)
+    fixed_config = TrainingConfig(**{**config.as_dict(), "max_epochs": epoch_budget, "patience": 0})
+    started = time.perf_counter()
+    model, history, _, _ = _fit_with_validation(
+        sample_tuple,
+        None,
+        horizon_seconds,
+        fixed_config,
+        progress=progress,
+        model_overrides=model_overrides,
+    )
+    if hasattr(model, "_active_optimizer"):
+        delattr(model, "_active_optimizer")
+    return FixedHorizonTrainingResult(
+        horizon_seconds=horizon_seconds,
+        model=model,
+        training_config=fixed_config,
+        history=history,
+        epoch_budget=epoch_budget,
         parameter_count=model.parameter_count(),
         runtime_seconds=time.perf_counter() - started,
     )

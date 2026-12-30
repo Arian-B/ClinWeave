@@ -670,3 +670,64 @@ be included in a new baseline run:
 
 No held-out metrics, retraining, dependency installation, container operation,
 or historical artifact modification is performed by these commands.
+
+## Checkpoint 2.5B — controlled architecture and telemetry ablations
+
+`src/clinweave/ml/ablations.py` defines seven named controls over the actual
+declared graph feature schema: `full-gatv2-gru`, `gru-only`, `gatv2-only`,
+`without-edge-attributes`, `without-application-logs`, `without-traces`, and
+`metrics-only`. Modality membership is derived from the base feature names in
+`contracts.py`; baseline-delta and baseline-ratio channels inherit the same
+modality. Excluded channels have both values and masks cleared, and trace-free
+variants remove observed topology rather than rebuilding it from the expected
+dependency manifest. The observed-node mask is recomputed from retained
+availability when a modality is removed.
+
+`scripts/run_ablations.py` retrains every variant from scratch, but reuses the
+selected Checkpoint 2.4 configuration and per-horizon refit epoch budget. This
+is a matched component-contribution comparison, not independently optimized
+performance. `gru-only` disables graph message passing; `gatv2-only` uses the
+final causal snapshot representation without learned recurrence. Historical
+baseline context is still present in the input sequence in that variant, so
+removing recurrence does not remove all historical information.
+
+Only train and validation partitions are loaded. Each output contains a
+manifest, frozen-source hashes, variant/horizon metadata, state-dictionary
+checkpoints, aggregate evaluation JSON, paired incident prediction records,
+loss histories, parameter counts and runtime measurements. Scores remain raw
+ranking scores rather than probabilities. Outputs are immutable: an existing
+destination or staging directory causes a failure and incomplete staging is
+preserved.
+
+Bounded smoke run:
+
+```powershell
+$MLPy = ".\.venv-ml\Scripts\python.exe"
+& $MLPy -m scripts.run_ablations `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --source-training artifacts\gat_gru_results\checkpoint-2-4-full `
+  --output artifacts\ablation_results\checkpoint-2-5B-smoke `
+  --seed 20270107 `
+  --smoke
+```
+
+Full train/validation run (do not use a held-out test reader):
+
+```powershell
+& $MLPy -m scripts.run_ablations `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --source-training artifacts\gat_gru_results\checkpoint-2-4-full `
+  --output artifacts\ablation_results\checkpoint-2-5B-full `
+  --seed 20270107 `
+  --threads 1
+```
+
+Compact result extraction after a completed run:
+
+```powershell
+$Report = Get-Content artifacts\ablation_results\checkpoint-2-5B-full\comparative_report.json | ConvertFrom-Json
+$Report.metrics | Select-Object variant, split, horizon_seconds, @{Name="MRR";Expression={$_.metrics.mean_reciprocal_rank}}, @{Name="Top1";Expression={$_.metrics.top1_accuracy}} | Format-Table
+```
+
+Tests and the smoke command require the separately maintained ML environment;
+no healthcare service image imports PyTorch or PyTorch Geometric.

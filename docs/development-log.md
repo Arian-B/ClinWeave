@@ -650,3 +650,36 @@ Added regression tests for gateway-bias control, degree normalization and cap
 behavior, dynamic topology, label isolation, artifact auditing and leaky
 feature-name rejection. The existing raw telemetry, prepared dataset,
 baseline results, XGBoost models and GATv2-GRU models were not modified.
+
+## Checkpoint 2.5B — controlled architecture and telemetry ablations
+
+The recomputed Checkpoint 2.5A audit was verified before implementation. Its
+30 saved-model train/validation/horizon records matched the stored aggregate
+metrics exactly for all reported metrics; no substantive discrepancy was
+found, and the audit reported no held-out test access.
+
+Added `src/clinweave/ml/ablations.py` with seven explicit ablation variants.
+Feature removal is driven by the declared feature names in `contracts.py`,
+including baseline-derived channels. Excluded values and masks are cleared in
+memory, observed-node availability is recomputed when a modality is removed,
+and trace-free variants remove actual observed topology without consulting the
+expected dependency manifest. Labels, IDs and timestamps remain unchanged
+sidecar metadata.
+
+Added `train_fixed_horizon` to `training.py` and
+`scripts/run_ablations.py`. The runner retrains all variants with the frozen
+per-horizon Checkpoint 2.4 selected settings and refit epoch budgets, uses
+sorted deterministic train/validation batches, writes aggregate and paired
+predictions, and preserves source hashes and incomplete staging evidence. It
+rejects existing output directories and never opens the held-out test split.
+The fixed settings measure matched component contribution rather than
+variant-specific optimization. The GATv2-only control uses the final causal
+step but still receives historical baseline context through the sequence and
+features.
+
+Added focused regression coverage in `tests/test_ml_ablations.py` for schema
+modality mapping, mask/availability handling, topology removal, edge-attribute
+removal, explicit architecture switches, metadata isolation and deterministic
+transforms. No ML package installation, full training, test access, raw or
+prepared-artifact modification, container operation, commit or push was
+performed.
