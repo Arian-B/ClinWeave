@@ -6,11 +6,10 @@ Failure prediction, forecasting, and anomaly detection are outside the core rese
 
 ## Current status
 
-Checkpoint 2.2A adds a dependency-free prepared-dataset reader, a unified RCA
-output/metric contract and versioned evaluation-result serialization. It
-preserves the 2.1E integrity gate, causal samples, training-baseline
-normalization and separate labels. PyTorch/PyG model adapters, ML package
-installation and model training remain unimplemented.
+Checkpoint 2.3B adds an optional edge-aware GATv2-GRU RCA model with a compact
+spatial encoder, shared service-level GRU and seven-service scoring head. It is
+synthetic-smoke-tested only; no final-dataset model training or held-out test
+access is performed by this checkpoint.
 
 ## Checkpoint 2.2A — Unified ML evaluation framework
 
@@ -188,6 +187,46 @@ $MLPy = ".\.venv-ml\Scripts\python.exe"
 ```
 
 The smoke script does not train a model and does not open the test partition.
+
+## Checkpoint 2.3B — Edge-aware GATv2-GRU model
+
+`src/clinweave/ml/gat_gru.py` consumes the `TensorTemporalBatch` contract from
+Checkpoint 2.3A. For every valid time step it applies an edge-aware
+`GATv2Conv` with six-dimensional edge attributes and `add_self_loops=False`.
+The only message-passing edges are the observed caller-to-callee edges in the
+prepared graph. A residual projection supplies representations for isolated
+services and empty edge sets. Node values, explicit feature masks and the
+observed-node flag are encoded separately from temporal padding.
+
+The spatial embeddings are passed through one shared GRU independently for
+each of the seven services. Packed sequences use the adapter's sequence
+lengths, so padded time steps cannot alter the final hidden states. A shared
+linear head returns seven finite logits in canonical inventory order; logits
+are ranking scores, not calibrated probabilities. Labels and all metadata stay
+outside the graph tensors.
+
+The model has optional configuration switches for spatial-only, temporal-only,
+edge-attribute, feature-mask and observed-node ablations. The
+`reverse_message_direction` option reverses edges only for a clearly marked
+computational ablation; the underlying observed edge direction is unchanged.
+No self-loop telemetry or expected-topology edges are introduced.
+
+Run the bounded synthetic forward/backward smoke test in the optional ML
+environment:
+
+```powershell
+$MLPy = ".\\.venv-ml\\Scripts\\python.exe"
+& $MLPy scripts\\smoke_gat_gru.py
+```
+
+Run the dependency-gated model tests:
+
+```powershell
+& $MLPy -m pytest -q tests\\test_ml_tensor_adapter.py tests\\test_ml_gat_gru.py
+```
+
+The model imports PyTorch and PyTorch Geometric lazily and does not add either
+dependency to healthcare service images.
 
 ## Synthetic testbed deployment
 

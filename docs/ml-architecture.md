@@ -413,6 +413,74 @@ dependency-free from this optional execution boundary. The adapter is a data
 contract only; it does not define or train GATv2, GRU, self-loops, reverse-edge
 message passing or any RCA model.
 
+## Checkpoint 2.3B — Edge-aware GATv2-GRU RCA model
+
+`src/clinweave/ml/gat_gru.py` is the optional model boundary over the 2.3A
+tensor contract. It imports PyTorch and PyTorch Geometric lazily; healthcare
+service imports and dependency-free contract tests do not require the ML
+environment. The model has not been trained on the final dataset by this
+checkpoint, and it does not authorize or load the held-out test partition.
+
+### Tensor flow and dimensions
+
+For each real time step `t`, the adapter supplies:
+
+```text
+node x_t             [7, 60]   30 numeric channels + 30 availability masks
+observed_node_mask   [7]
+edge_index_t         [2, E_t]  observed source/caller -> target/callee edges
+edge_attr_t          [E_t, 6]  3 edge values + 3 edge masks
+```
+
+The model concatenates the observed-node flag to `x_t` and projects the
+61-dimensional input to hidden dimension `H` (default `H=32`). Feature-mask
+and observed-node ablations zero only their respective input modality; they do
+not reinterpret unavailable measurements as healthy values. A spatial step is
+
+```text
+r_i^t = W_in [x_i^t, observed_i^t]
+m_i^t = GATv2(r^t, edge_index_t, edge_attr_t)
+h_i^t = Dropout(LayerNorm(r_i^t + m_i^t))
+```
+
+The GATv2 layer uses two heads by default, averages the heads (`concat=False`),
+uses six-dimensional edge attributes, and explicitly disables fabricated
+self-loops. When a graph has no observed edges, `m_i^t` is zero and the
+residual representation remains available for every service, including
+isolated or unobserved nodes. No expected dependency manifest is read.
+
+The sequence is then arranged as one chronological sequence per service:
+
+```text
+z_i^{1:T} = GRU(h_i^{1:T}),       z_i in R^H
+score_i   = w^T z_i + b,          scores in R^7
+```
+
+The GRU is one shared layer over all services. `pack_padded_sequence` consumes
+the adapter's true sequence lengths, so absent padded time steps do not update
+hidden state. Dynamic topology is preserved because the GATv2 layer is called
+independently for each time-indexed PyG batch. PyG offsets nodes between
+incidents; no edge can cross an incident boundary. The output scores remain in
+the canonical order `auth, billing, ehr, gateway, lab, pharmacy,
+records-store` and are validated as finite values by the model wrapper.
+
+`reverse_message_direction` is an explicit computational ablation: it flips
+the edge index only inside message passing and does not change the observed
+caller-to-callee graph stored in the batch. `use_spatial_encoder=False` and
+`use_temporal_encoder=False` provide spatial/temporal ablation points without
+adding separate model implementations. The current checkpoint does not add
+experiment runners, hyperparameter search, calibration or performance claims.
+
+The model wrapper returns raw logits for ranking, while `predict_outputs`
+converts detached rows to the shared seven-score `RCAOutput` contract. It never
+consumes sample IDs, service names, timestamps, phase labels, fault fields,
+partition membership or supervised labels. Metadata and labels remain in the
+`TensorTemporalBatch` sidecar for later evaluation only.
+
+The synthetic smoke script performs one forward pass and backward pass on
+variable-length train/validation-shaped fixtures. It is not a dataset result
+and does not demonstrate RCA quality.
+
 ### Windows promotion and recovery
 
 Preparation serializes all files with closed `Path.write_text` handles before

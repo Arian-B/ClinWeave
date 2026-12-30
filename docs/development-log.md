@@ -540,6 +540,23 @@ adapter as well as the XGBoost adapter.
 No tensor model, training, package installation, dataset modification or
 infrastructure operation was performed.
 
+## Checkpoint 2.3B — Edge-aware GATv2-GRU RCA model
+
+Added the optional `src/clinweave/ml/gat_gru.py` model boundary. It consumes
+the existing PyG temporal batch, uses actual dynamic caller-to-callee edges and
+six edge attributes in an edge-aware GATv2 spatial step, preserves isolated
+nodes with residual projections, and applies one shared GRU per service with
+packed variable-length sequences. The scoring head returns seven finite raw
+logits in canonical inventory order. Reverse-edge, spatial, temporal and
+feature-modality switches are explicit ablation settings; no self-loops or
+expected-topology edges are fabricated.
+
+Added synthetic model regression tests and `scripts/smoke_gat_gru.py` for
+forward/backward shape, gradient, empty-edge, padding, batch-isolation,
+deterministic evaluation and label/metadata isolation checks. PyTorch and
+PyTorch Geometric remain lazy optional imports, and no final dataset, test
+partition, model training, dependency installation or infrastructure was used.
+
 ## Checkpoint 2.2C — Temporal and fixture regression correction
 
 Strengthened the shared prepared-sample temporal validator to reject duplicate,

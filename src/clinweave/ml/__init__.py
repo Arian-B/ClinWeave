@@ -62,6 +62,13 @@ from .tensor_adapter import (
     tensorize_sample,
     tensorize_step,
 )
+from .gat_gru import (
+    GAT_GRU_SCHEMA_VERSION,
+    GATGRUError,
+    GATv2GRUConfig,
+    GATv2GRURCA,
+    model_parameter_count,
+)
 
 __all__ = [
     "BASE_NODE_FEATURES",
@@ -134,4 +141,9 @@ __all__ = [
     "collate_temporal_samples",
     "tensorize_sample",
     "tensorize_step",
+    "GAT_GRU_SCHEMA_VERSION",
+    "GATGRUError",
+    "GATv2GRUConfig",
+    "GATv2GRURCA",
+    "model_parameter_count",
 ]
