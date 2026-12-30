@@ -8,6 +8,7 @@ and serializes only model state dictionaries plus JSON-compatible metadata.
 from __future__ import annotations
 
 import json
+import hashlib
 import random
 import statistics
 import time
@@ -28,6 +29,7 @@ from .tensor_adapter import EDGE_FEATURE_WIDTH, NODE_FEATURE_WIDTH, SERVICE_COUN
 
 
 TRAINING_SCHEMA_VERSION = "2.4-1"
+REFIT_PROTOCOL_VERSION = "2.5B-R-1"
 DEFAULT_MAX_EPOCHS = 100
 DEFAULT_PATIENCE = 15
 DEFAULT_GRADIENT_CLIP_NORM = 1.0
@@ -118,6 +120,7 @@ class HorizonTrainingResult:
     runtime_seconds: float
 
     def metadata(self) -> dict[str, object]:
+        refit_metadata = getattr(self.model, "_refit_metadata", {})
         return {
             "schema_version": TRAINING_SCHEMA_VERSION,
             "model_schema_version": GAT_GRU_SCHEMA_VERSION,
@@ -139,6 +142,10 @@ class HorizonTrainingResult:
             },
             "selection_metric": "mean_cross_validation_mrr",
             "cv_preprocessing_note": "normalization was fitted once on all training baselines; CV scores are comparative, not unbiased fold-preprocessed estimates",
+            "refit_protocol_version": refit_metadata.get("protocol_version", REFIT_PROTOCOL_VERSION),
+            "refit_seed": refit_metadata.get("refit_seed", self.model.config.random_seed),
+            "rng_reset": refit_metadata.get("rng_reset", {}),
+            "model_state_fingerprint": refit_metadata.get("model_state_fingerprint"),
         }
 
 
@@ -161,6 +168,7 @@ class FixedHorizonTrainingResult:
     runtime_seconds: float
 
     def metadata(self) -> dict[str, object]:
+        refit_metadata = getattr(self.model, "_refit_metadata", {})
         return {
             "schema_version": TRAINING_SCHEMA_VERSION,
             "model_schema_version": GAT_GRU_SCHEMA_VERSION,
@@ -171,6 +179,10 @@ class FixedHorizonTrainingResult:
             "parameter_count": self.parameter_count,
             "runtime_seconds": self.runtime_seconds,
             "services": list(SERVICES),
+            "refit_protocol_version": refit_metadata.get("protocol_version", REFIT_PROTOCOL_VERSION),
+            "refit_seed": refit_metadata.get("refit_seed", self.training_config.seed),
+            "rng_reset": refit_metadata.get("rng_reset", {}),
+            "model_state_fingerprint": refit_metadata.get("model_state_fingerprint"),
         }
 
 
@@ -191,7 +203,12 @@ def initial_search_configs(
 
 
 def configure_cpu_runtime(seed: int, threads: int = 1) -> dict[str, object]:
-    """Bound CPU threads and deterministic PyTorch behavior."""
+    """Reset all supported RNGs and bound CPU threads.
+
+    This is deliberately called immediately before a refit as well as before
+    cross-validation.  In particular, model construction and dropout must not
+    inherit an incidental RNG state left by an earlier fold.
+    """
     if threads <= 0:
         raise TrainingContractError("threads must be positive")
     try:
@@ -199,6 +216,11 @@ def configure_cpu_runtime(seed: int, threads: int = 1) -> dict[str, object]:
     except ImportError as exc:
         raise TrainingContractError("PyTorch is required for GATv2-GRU training") from exc
     random.seed(seed)
+    try:
+        import numpy as np
+    except ImportError as exc:
+        raise TrainingContractError("NumPy is required for deterministic ML training") from exc
+    np.random.seed(seed)
     try:
         torch.set_num_threads(threads)
     except RuntimeError as exc:
@@ -211,7 +233,34 @@ def configure_cpu_runtime(seed: int, threads: int = 1) -> dict[str, object]:
             raise TrainingContractError("PyTorch interop thread configuration is already fixed to another value") from exc
     torch.manual_seed(seed)
     torch.use_deterministic_algorithms(True)
-    return {"device": "cpu", "threads": threads, "deterministic_algorithms": True, "seed": seed}
+    return {
+        "device": "cpu",
+        "threads": threads,
+        "deterministic_algorithms": True,
+        "seed": seed,
+        "python_random_reset": True,
+        "numpy_random_reset": True,
+        "torch_random_reset": True,
+        "policy": "python_numpy_torch_reset_immediately_before_model_construction",
+    }
+
+
+def model_state_fingerprint(model: GATv2GRURCA) -> str:
+    """Hash model state tensors in stable key order for refit parity checks."""
+    digest = hashlib.sha256()
+    for key, tensor in sorted(model.state_dict().items()):
+        value = tensor.detach().cpu().contiguous()
+        digest.update(key.encode("utf-8"))
+        digest.update(str(tuple(value.shape)).encode("ascii"))
+        digest.update(str(value.dtype).encode("ascii"))
+        digest.update(value.numpy().tobytes())
+    return digest.hexdigest()
+
+
+def configuration_fingerprint(payload: Mapping[str, object]) -> str:
+    """Return a stable fingerprint for serialized training configuration."""
+    encoded = json.dumps(dict(payload), sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def build_incident_folds(samples: Iterable[PreparedSample], *, n_splits: int = 3, seed: int = 0) -> tuple[FoldAssignment, ...]:
@@ -440,9 +489,15 @@ def train_horizon(
     selected_fold_results = all_fold_results_by_config[selected_index]
     refit_epochs = max(1, min(selected_config.max_epochs, int(round(statistics.median(result.best_epoch for result in selected_fold_results)))))
     refit_config = TrainingConfig(**{**selected_config.as_dict(), "max_epochs": refit_epochs, "patience": 0, "seed": seed + 9000})
-    model, refit_history, _, _ = _fit_with_validation(sample_tuple, None, horizon_seconds, refit_config, progress=progress)
-    if hasattr(model, "_active_optimizer"):
-        delattr(model, "_active_optimizer")
+    refit_result = final_refit_horizon(
+        sample_tuple,
+        horizon_seconds,
+        config=selected_config,
+        epoch_budget=refit_epochs,
+        refit_seed=refit_config.seed,
+        progress=progress,
+    )
+    model = refit_result.model
     return HorizonTrainingResult(
         horizon_seconds=horizon_seconds,
         model=model,
@@ -450,7 +505,7 @@ def train_horizon(
         folds=folds,
         candidate_scores=tuple(candidate_scores),
         fold_results=selected_fold_results,
-        refit_history=refit_history,
+        refit_history=refit_result.history,
         refit_epoch_budget=refit_epochs,
         parameter_count=model.parameter_count(),
         runtime_seconds=time.perf_counter() - started,
@@ -466,12 +521,40 @@ def train_fixed_horizon(
     model_overrides: Mapping[str, object] | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> FixedHorizonTrainingResult:
-    """Refit one horizon with a frozen Checkpoint 2.4 configuration.
+    """Compatibility wrapper for the shared deterministic final refit.
 
     This is intentionally separate from :func:`train_horizon`: ablation
     variants must not select different settings or use validation for tuning.
     Only training-partition samples are accepted and the sample order remains
     the stable sample-id order used by the original trainer.
+    """
+    return final_refit_horizon(
+        samples,
+        horizon_seconds,
+        config=config,
+        epoch_budget=epoch_budget,
+        refit_seed=config.seed,
+        model_overrides=model_overrides,
+        progress=progress,
+    )
+
+
+def final_refit_horizon(
+    samples: Iterable[PreparedSample],
+    horizon_seconds: int,
+    *,
+    config: TrainingConfig,
+    epoch_budget: int,
+    refit_seed: int | None = None,
+    model_overrides: Mapping[str, object] | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> FixedHorizonTrainingResult:
+    """Train one frozen final model under the shared Checkpoint 2.5B-R policy.
+
+    RNG reset occurs immediately before model construction.  Both standalone
+    refits and matched ablations use this entry point; the only permitted
+    differences are their explicitly supplied architecture overrides and
+    transformed in-memory inputs.
     """
     if horizon_seconds not in HORIZONS_SECONDS:
         raise TrainingContractError(f"unsupported horizon: {horizon_seconds}")
@@ -479,13 +562,14 @@ def train_fixed_horizon(
         raise TrainingContractError("epoch_budget must be a positive integer")
     sample_tuple = tuple(sorted(samples, key=lambda item: item.sample_id))
     if not sample_tuple or any(sample.split != "train" for sample in sample_tuple):
-        raise TrainingContractError("fixed horizon training requires training-partition samples only")
+        raise TrainingContractError("final refit requires training-partition samples only")
     if any(sample.horizon_seconds != horizon_seconds for sample in sample_tuple):
-        raise TrainingContractError("mixed horizons passed to train_fixed_horizon")
+        raise TrainingContractError("mixed horizons passed to final_refit_horizon")
     if len({sample.incident_id for sample in sample_tuple}) != len(sample_tuple):
-        raise TrainingContractError("fixed horizon training requires one sample per incident")
-    configure_cpu_runtime(config.seed, config.threads)
-    fixed_config = TrainingConfig(**{**config.as_dict(), "max_epochs": epoch_budget, "patience": 0})
+        raise TrainingContractError("final refit requires one sample per incident")
+    seed = config.seed if refit_seed is None else refit_seed
+    fixed_config = TrainingConfig(**{**config.as_dict(), "max_epochs": epoch_budget, "patience": 0, "seed": seed})
+    rng_metadata = configure_cpu_runtime(seed, fixed_config.threads)
     started = time.perf_counter()
     model, history, _, _ = _fit_with_validation(
         sample_tuple,
@@ -497,7 +581,7 @@ def train_fixed_horizon(
     )
     if hasattr(model, "_active_optimizer"):
         delattr(model, "_active_optimizer")
-    return FixedHorizonTrainingResult(
+    result = FixedHorizonTrainingResult(
         horizon_seconds=horizon_seconds,
         model=model,
         training_config=fixed_config,
@@ -506,6 +590,15 @@ def train_fixed_horizon(
         parameter_count=model.parameter_count(),
         runtime_seconds=time.perf_counter() - started,
     )
+    # Kept as an attribute for runner metadata without changing the typed
+    # result contract consumed by existing callers.
+    result.model._refit_metadata = {
+        "protocol_version": REFIT_PROTOCOL_VERSION,
+        "rng_reset": rng_metadata,
+        "refit_seed": seed,
+        "model_state_fingerprint": model_state_fingerprint(model),
+    }
+    return result
 
 
 def save_checkpoint(result: HorizonTrainingResult, path: Path | str) -> Path:
@@ -526,10 +619,104 @@ def save_checkpoint(result: HorizonTrainingResult, path: Path | str) -> Path:
         },
         "architecture_config": result.model.config.as_dict(),
         "selected_training_config": result.selected_config.as_dict(),
+        "refit_protocol_version": REFIT_PROTOCOL_VERSION,
+        "refit_seed": result.model.config.random_seed,
+        "model_state_fingerprint": model_state_fingerprint(result.model),
+        "configuration_fingerprint": configuration_fingerprint({
+            "architecture_config": result.model.config.as_dict(),
+            "selected_training_config": result.selected_config.as_dict(),
+            "refit_epoch_budget": result.refit_epoch_budget,
+        }),
         "state_dict": {key: value.detach().cpu() for key, value in result.model.state_dict().items()},
     }
     torch.save(payload, destination)
     return destination
+
+
+def save_refit_checkpoint(
+    result: FixedHorizonTrainingResult,
+    path: Path | str,
+    *,
+    selected_config: TrainingConfig,
+    refit_epoch_budget: int,
+    provenance: Mapping[str, object] | None = None,
+) -> Path:
+    """Serialize a standalone or ablation final refit without overwriting."""
+    torch = _torch()
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, object] = {
+        "schema_version": TRAINING_SCHEMA_VERSION,
+        "model_schema_version": GAT_GRU_SCHEMA_VERSION,
+        "horizon_seconds": result.horizon_seconds,
+        "services": list(SERVICES),
+        "feature_schema": {
+            "node_features": [SERVICE_COUNT, NODE_FEATURE_WIDTH],
+            "observed_node_mask": [SERVICE_COUNT],
+            "edge_index": [2, "E_t"],
+            "edge_attributes": ["E_t", EDGE_FEATURE_WIDTH],
+        },
+        "architecture_config": result.model.config.as_dict(),
+        "selected_training_config": selected_config.as_dict(),
+        "actual_training_config": result.training_config.as_dict(),
+        "refit_epoch_budget": refit_epoch_budget,
+        "refit_protocol_version": REFIT_PROTOCOL_VERSION,
+        "refit_seed": result.training_config.seed,
+        "model_state_fingerprint": model_state_fingerprint(result.model),
+        "configuration_fingerprint": configuration_fingerprint({
+            "architecture_config": result.model.config.as_dict(),
+            "selected_training_config": selected_config.as_dict(),
+            "actual_training_config": result.training_config.as_dict(),
+            "refit_epoch_budget": refit_epoch_budget,
+        }),
+        "dataset_provenance": dict(provenance or {}),
+        "state_dict": {key: value.detach().cpu() for key, value in result.model.state_dict().items()},
+    }
+    torch.save(payload, destination)
+    return destination
+
+
+def verify_checkpoint_reload_parity(
+    model: GATv2GRURCA,
+    checkpoint: Path | str,
+    samples: Iterable[PreparedSample],
+    *,
+    split: str,
+    horizon_seconds: int,
+    batch_size: int = 8,
+) -> dict[str, object]:
+    """Compare in-memory and safely reloaded train/validation predictions."""
+    sample_tuple = tuple(sorted(samples, key=lambda item: item.sample_id))
+    if split not in {"train", "validation"} or any(sample.split != split for sample in sample_tuple):
+        raise TrainingContractError("reload parity accepts one train or validation partition only")
+    restored, _ = load_trained_model(checkpoint, expected_horizon=horizon_seconds)
+    first = predict_with_trained_model(model, sample_tuple, batch_size=batch_size)
+    second = predict_with_trained_model(restored, sample_tuple, batch_size=batch_size)
+    if first.keys() != second.keys():
+        raise TrainingContractError("checkpoint reload changed prediction identities")
+    score_equal = all(first[key].scores == second[key].scores for key in first)
+    from .evaluation import rank_services
+    ranking_equal = all(
+        tuple(item.service_index for item in rank_services(first[key]))
+        == tuple(item.service_index for item in rank_services(second[key]))
+        for key in first
+    )
+    metrics_first = evaluate_predictions(sample_tuple, first, split=split, horizon_seconds=horizon_seconds).to_dict()
+    metrics_second = evaluate_predictions(sample_tuple, second, split=split, horizon_seconds=horizon_seconds).to_dict()
+    metrics_equal = metrics_first == metrics_second
+    if not (score_equal and ranking_equal and metrics_equal):
+        raise TrainingContractError("checkpoint reload parity failed")
+    return {
+        "split": split,
+        "horizon_seconds": horizon_seconds,
+        "sample_count": len(sample_tuple),
+        "scores_exact": score_equal,
+        "rankings_equal": ranking_equal,
+        "metrics_equal": metrics_equal,
+        "in_memory_metrics": metrics_first,
+        "reloaded_metrics": metrics_second,
+        "model_state_fingerprint": model_state_fingerprint(restored),
+    }
 
 
 def load_trained_model(path: Path | str, *, expected_horizon: int | None = None) -> tuple[GATv2GRURCA, dict[str, object]]:

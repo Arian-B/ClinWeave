@@ -674,3 +674,66 @@ The output is immutable and train/validation-only:
 An existing destination or staging directory fails fast, while an incomplete
 staging tree is preserved as evidence. The ablation runner does not load the
 held-out test partition and does not alter previous model or result files.
+
+## Checkpoint 2.5B-R — deterministic final-refit protocol
+
+The reproducibility correction is implemented in `training.py` as the shared
+`final_refit_horizon` entry point. `train_horizon` calls it after the original
+incident-grouped CV selection, while `train_fixed_horizon` (used by every
+ablation) is a compatibility wrapper around the same function. The function
+sorts training samples by stable sample ID, resets Python `random`, NumPy and
+PyTorch RNG state using the recorded refit seed, applies the CPU thread and
+deterministic-algorithm policy, and only then constructs the model and AdamW
+optimizer. Consequently, unrelated RNG consumption before a refit cannot
+change initialization or dropout masks.
+
+The selected Checkpoint 2.4 configurations are not changed. The refit seed is
+the existing `seed + 9000` convention and the frozen epoch budgets remain 22,
+13 and 10 for 20, 40 and 60 seconds. CV is not repeated by refit-only mode;
+`scripts.run_gat_gru --refit-only` reads and validates the completed
+Checkpoint 2.4 horizon metadata and uses only its selected configuration and
+budget. It never opens the held-out test partition.
+
+Every fresh refit records protocol version `2.5B-R-1`, RNG reset policy,
+actual training configuration, source manifest and horizon hashes, loss
+history, parameter count, dataset provenance and a stable state-dictionary
+fingerprint. The runners serialize train/validation prediction records and
+verify that in-memory and safely reloaded checkpoints have identical scores,
+canonical rankings and aggregate metrics. Existing Checkpoint 2.4 and 2.5B
+directories remain historical evidence and are not rewritten.
+
+The independent `scripts.audit_refit_parity` command compares the corrected
+standalone refits with the corrected `full-gatv2-gru` ablation across all
+horizons. It requires matching state fingerprints and exact train/validation
+prediction records, in addition to matching frozen settings and budgets. This
+is an equality audit, not a validation-based model selection step. The other
+six ablations are still retrained from scratch with their explicit modality or
+architecture transformations; the matched configuration policy does not
+claim that those variants were independently optimized.
+
+The protocol remains CPU-first and dependency-bound to the separate ML
+environment. It does not install packages, inspect test features, alter raw or
+prepared artifacts, or make validation performance claims for the held-out
+test partition.
+
+## Windows-safe experiment promotion
+
+`scripts/experiment_promotion.py` centralizes promotion for the corrected
+GATv2-GRU refit and ablation runners. A completed staging tree is promoted
+only after its final manifest is complete and train/validation-only, all three
+horizon metadata files and expected checkpoints exist, checkpoint SHA-256
+hashes and recorded model state fingerprints match, result and prediction
+records are present, reload-parity assertions are true, frozen source
+configuration hashes still match, and dataset provenance is consistent.
+The corrected refit budgets are checked as 22, 13 and 10 epochs for 20, 40
+and 60 seconds. Ablation finalization validates all seven variants.
+
+Promotion uses `Path.rename` with bounded retries for Windows sharing locks
+(WinError 5/32 and equivalent permission/busy errors). A destination is
+checked before every attempt and is never replaced. A failed or incomplete
+staging directory is preserved. `--finalize-staging` runs validation and
+promotion only; it does not load samples, access held-out test data, retrain,
+delete incomplete evidence or regenerate artifacts. The existing
+`incomplete_run.json` produced after a promotion-only failure is retained as
+evidence when the final manifest and all required artifacts are otherwise
+complete.

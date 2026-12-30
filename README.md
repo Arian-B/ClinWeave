@@ -731,3 +731,99 @@ $Report.metrics | Select-Object variant, split, horizon_seconds, @{Name="MRR";Ex
 
 Tests and the smoke command require the separately maintained ML environment;
 no healthcare service image imports PyTorch or PyTorch Geometric.
+
+## Checkpoint 2.5B-R — deterministic final refits
+
+The corrected refit protocol is `2.5B-R-1`. It resets Python, NumPy and
+PyTorch RNG state immediately before every final model is constructed, then
+uses the frozen Checkpoint 2.4 selected configuration and epoch budget (22, 13
+and 10 epochs for 20, 40 and 60 seconds). The normal runner still performs its
+original cross-validation selection; `--refit-only` skips selection and reads
+the frozen settings from `checkpoint-2-4-full`. Existing experiment directories
+are never modified.
+
+Run regression tests and a bounded synthetic refit smoke check:
+
+```powershell
+$MLPy = ".\.venv-ml\Scripts\python.exe"
+& $MLPy -m pytest -q tests\test_ml_training.py tests\test_ml_ablations.py
+& $MLPy -m scripts.run_gat_gru `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --source-training artifacts\gat_gru_results\checkpoint-2-4-full `
+  --output artifacts\gat_gru_results\checkpoint-2-5B-R-smoke `
+  --seed 20270107 --refit-only --smoke --threads 1
+```
+
+Run the corrected standalone frozen refits:
+
+```powershell
+& $MLPy -m scripts.run_gat_gru `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --source-training artifacts\gat_gru_results\checkpoint-2-4-full `
+  --output artifacts\gat_gru_results\checkpoint-2-5B-R-standalone `
+  --seed 20270107 --refit-only --threads 1
+```
+
+Run all seven corrected matched ablations in a fresh directory:
+
+```powershell
+& $MLPy -m scripts.run_ablations `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --source-training artifacts\gat_gru_results\checkpoint-2-4-full `
+  --output artifacts\ablation_results\checkpoint-2-5B-R-full `
+  --seed 20270107 --threads 1
+```
+
+The ablation runner always executes the seven declared variants, including
+`full-gatv2-gru`; there is no variant-specific tuning or validation-based
+checkpoint selection. After both fresh runs complete, perform the independent
+full-reference parity audit:
+
+```powershell
+& $MLPy -m scripts.audit_refit_parity `
+  --standalone artifacts\gat_gru_results\checkpoint-2-5B-R-standalone `
+  --ablation artifacts\ablation_results\checkpoint-2-5B-R-full `
+  --output artifacts\audits\checkpoint-2-5B-R-parity.json
+```
+
+The audit compares state fingerprints, exact train/validation scores and
+rankings for all three horizons. It refuses held-out-test claims and does not
+select a protocol based on validation accuracy.
+
+### Windows staging recovery
+
+Both experiment runners validate completed staging trees before promotion and
+retry transient Windows sharing locks with a bounded backoff. They never
+overwrite an existing destination. Finalization does not load the dataset or
+retrain; it verifies the complete manifest, all three horizons, checkpoint
+hashes and model fingerprints, train/validation results and predictions,
+reload-parity records, frozen source configuration, provenance and the
+train/validation-only access flag.
+
+Finalize the preserved standalone staging from Checkpoint 2.5B-R with the
+Windows ML interpreter:
+
+```powershell
+$MLPy = ".\.venv-ml\Scripts\python.exe"
+$Output = "artifacts\gat_gru_results\checkpoint-2-5B-R-standalone"
+$Staging = "artifacts\gat_gru_results\checkpoint-2-5B-R-standalone.tmp"
+if (Test-Path $Output) { throw "Refusing to overwrite an existing destination" }
+if (-not (Test-Path $Staging)) { throw "Preserved staging directory not found" }
+
+& $MLPy -m scripts.run_gat_gru `
+  --output $Output `
+  --finalize-staging `
+  --staging-dir $Staging
+```
+
+The same recovery mode is available for a completed ablation staging tree:
+
+```powershell
+& $MLPy -m scripts.run_ablations `
+  --output artifacts\ablation_results\checkpoint-2-5B-R-full `
+  --finalize-staging `
+  --staging-dir artifacts\ablation_results\checkpoint-2-5B-R-full.tmp
+```
+
+If validation or promotion remains blocked, staging is left intact for
+inspection and no training is repeated.

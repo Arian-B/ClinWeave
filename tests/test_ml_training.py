@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import numpy as np
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("torch_geometric")
@@ -13,7 +14,9 @@ from clinweave.ml.training import (
     TrainingContractError,
     _finite_loss,
     build_incident_folds,
+    final_refit_horizon,
     load_trained_model,
+    model_state_fingerprint,
     predict_with_trained_model,
     save_checkpoint,
     train_horizon,
@@ -210,6 +213,21 @@ def test_checkpoint_reload_and_inference_match(tmp_path):
     assert original.keys() == restored.keys()
     for sample_id in original:
         assert original[sample_id].scores == restored[sample_id].scores
+
+
+def test_final_refit_resets_unrelated_rng_consumption():
+    samples = _samples()
+    config = TrainingConfig(hidden_dim=4, learning_rate=0.001, dropout=0.1, batch_size=3, max_epochs=2, patience=0, seed=91)
+    first = final_refit_horizon(samples, 20, config=config, epoch_budget=2, refit_seed=9091)
+    # Consume each supported RNG after the first refit. The second refit must
+    # still start from the explicit refit seed, not from this incidental state.
+    import random
+    random.random()
+    np.random.random()
+    torch.rand(17)
+    second = final_refit_horizon(samples, 20, config=config, epoch_budget=2, refit_seed=9091)
+    assert first.history == second.history
+    assert model_state_fingerprint(first.model) == model_state_fingerprint(second.model)
 
 
 def test_nonfinite_loss_is_rejected():

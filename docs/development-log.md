@@ -683,3 +683,51 @@ removal, explicit architecture switches, metadata isolation and deterministic
 transforms. No ML package installation, full training, test access, raw or
 prepared-artifact modification, container operation, commit or push was
 performed.
+
+## Checkpoint 2.5B-R — deterministic final refit correction
+
+The reproducibility audit identified a protocol divergence: the original
+standalone final refit inherited PyTorch's global RNG state after CV, while
+the ablation runner reset its state before fixed training. Added the shared
+`final_refit_horizon` entry point in `src/clinweave/ml/training.py` and routed
+both normal final refits and ablations through it. The entry point resets
+Python, NumPy and PyTorch RNGs immediately before model construction, preserves
+the frozen selected settings, and keeps the existing refit seed convention and
+22/13/10 epoch budgets.
+
+Added refit protocol metadata, configuration and source fingerprints, stable
+model state hashes, serialized train/validation prediction records, and
+in-memory versus safe-reload parity checks. Added
+`scripts.run_gat_gru --refit-only`, which loads the completed Checkpoint 2.4
+selected settings without repeating CV, plus the read-only
+`scripts.audit_refit_parity` comparison between corrected standalone and full
+reference ablation refits. New output paths are immutable and previous
+experiment directories are preserved.
+
+Added a regression test proving that unrelated Python, NumPy and PyTorch RNG
+consumption cannot change a final refit's loss history or state fingerprint.
+Documentation now records the corrected protocol, artifact contracts and
+PowerShell commands for smoke runs, frozen standalone refits, all seven
+ablations and the final parity audit. No packages, live experiments, held-out
+test data, existing artifacts, containers, commits or pushes were used in this
+checkpoint.
+
+## Checkpoint 2.5B-R — Windows-safe staging promotion
+
+Added `scripts/experiment_promotion.py` to centralize final staging
+validation and bounded Windows sharing-lock retries. GATv2-GRU refit and
+ablation promotion now verify complete manifests, all horizons, expected
+checkpoints, SHA-256 hashes, model fingerprints, train/validation results and
+predictions, reload parity, frozen source configuration, provenance and the
+absence of held-out test access before promotion.
+
+Added `--finalize-staging` and `--staging-dir` to both experiment runners.
+Finalization performs no dataset loading or training, never overwrites an
+existing destination, and preserves failed or incomplete staging evidence.
+The preserved `incomplete_run.json` from a promotion-only failure remains
+allowed only when the complete manifest and every required artifact pass
+validation. Added isolated regression coverage for transient locks,
+incomplete staging, successful finalization and destination protection.
+
+No model artifacts, raw telemetry, prepared datasets or campaign results were
+modified. No packages, experiments, containers, commits or pushes were used.

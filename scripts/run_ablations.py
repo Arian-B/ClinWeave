@@ -19,17 +19,22 @@ from clinweave.ml.evaluation import EvaluationResult, HORIZONS_SECONDS, Prepared
 from clinweave.ml.gat_gru import GAT_GRU_SCHEMA_VERSION, GATv2GRUConfig, GATv2GRURCA
 from clinweave.ml.inventory import SERVICES
 from clinweave.ml.training import (
+    REFIT_PROTOCOL_VERSION,
     TRAINING_SCHEMA_VERSION,
     FixedHorizonTrainingResult,
     TrainingConfig,
     TrainingContractError,
+    configuration_fingerprint,
+    model_state_fingerprint,
     predict_with_trained_model,
     save_json,
     train_fixed_horizon,
 )
+from scripts.experiment_promotion import promote_experiment_staging, resolve_repository_path, validate_ablation_staging
 
 
-ABLATION_SCHEMA_VERSION = "2.5B-1"
+ABLATION_SCHEMA_VERSION = "2.5B-R-1"
+LEGACY_ABLATION_SCHEMA_VERSION = "2.5B-1"
 SOURCE_TRAINING_DIR = Path("artifacts/gat_gru_results/checkpoint-2-4-full")
 
 
@@ -134,6 +139,14 @@ def save_ablation_checkpoint(
         "selected_training_config": selected_config.as_dict(),
         "refit_epoch_budget": refit_epoch_budget,
         "actual_training_config": result.training_config.as_dict(),
+        "refit_protocol_version": REFIT_PROTOCOL_VERSION,
+        "refit_seed": result.training_config.seed,
+        "model_state_fingerprint": model_state_fingerprint(result.model),
+        "configuration_fingerprint": configuration_fingerprint({
+            "architecture_config": result.model.config.as_dict(),
+            "selected_training_config": selected_config.as_dict(),
+            "refit_epoch_budget": refit_epoch_budget,
+        }),
         "state_dict": {key: value.detach().cpu() for key, value in result.model.state_dict().items()},
     }
     torch.save(payload, destination)
@@ -150,7 +163,7 @@ def load_ablation_checkpoint(path: Path | str, *, expected_variant: str | None =
         payload = torch.load(Path(path), map_location="cpu", weights_only=True)
     except TypeError as exc:
         raise TrainingContractError("this PyTorch version lacks safe weights_only loading") from exc
-    if not isinstance(payload, dict) or payload.get("schema_version") != ABLATION_SCHEMA_VERSION:
+    if not isinstance(payload, dict) or payload.get("schema_version") not in {ABLATION_SCHEMA_VERSION, LEGACY_ABLATION_SCHEMA_VERSION}:
         raise TrainingContractError("unsupported ablation checkpoint schema")
     variant = payload.get("variant")
     horizon = payload.get("horizon_seconds")
@@ -171,6 +184,24 @@ def load_ablation_checkpoint(path: Path | str, *, expected_variant: str | None =
     except (KeyError, TypeError, RuntimeError, ValueError) as exc:
         raise TrainingContractError("ablation checkpoint architecture or state dictionary is invalid") from exc
     return model, payload
+
+
+def verify_ablation_reload_parity(model, checkpoint: Path, samples: tuple, *, split: str, horizon: int, batch_size: int) -> dict[str, Any]:
+    """Verify corrected ablation checkpoint scores, rankings and metrics."""
+    restored, _ = load_ablation_checkpoint(checkpoint, expected_horizon=horizon)
+    first = predict_with_trained_model(model, samples, batch_size=batch_size)
+    second = predict_with_trained_model(restored, samples, batch_size=batch_size)
+    if first.keys() != second.keys() or any(first[key].scores != second[key].scores for key in first):
+        raise TrainingContractError("ablation checkpoint reload changed scores")
+    first_rank = {key: [item.service_index for item in rank_services(value)] for key, value in first.items()}
+    second_rank = {key: [item.service_index for item in rank_services(value)] for key, value in second.items()}
+    metrics_first = evaluate_predictions(samples, first, split=split, horizon_seconds=horizon).to_dict()
+    metrics_second = evaluate_predictions(samples, second, split=split, horizon_seconds=horizon).to_dict()
+    if first_rank != second_rank or metrics_first != metrics_second:
+        raise TrainingContractError("ablation checkpoint reload parity failed")
+    return {"split": split, "horizon_seconds": horizon, "sample_count": len(samples), "scores_exact": True,
+            "rankings_equal": True, "metrics_equal": True, "in_memory_metrics": metrics_first,
+            "reloaded_metrics": metrics_second, "model_state_fingerprint": model_state_fingerprint(restored)}
 
 
 def run_ablation_experiment(
@@ -202,7 +233,7 @@ def run_ablation_experiment(
         validation = _limit_incidents(reader.load("validation"), max_incidents)
         if any(sample.split not in {"train", "validation"} for sample in train + validation):
             raise TrainingContractError("ablation input contains an unauthorized partition")
-        source_root = Path(source_training)
+        source_root = resolve_repository_path(source_training)
         source_manifest_path = source_root / "experiment_manifest.json"
         source_manifest_hash = _sha256(source_manifest_path)
         settings = {horizon: frozen_horizon_settings(source_root, horizon, seed=seed) for horizon in HORIZONS_SECONDS}
@@ -212,11 +243,15 @@ def run_ablation_experiment(
             "schema_version": ABLATION_SCHEMA_VERSION,
             "training_schema_version": TRAINING_SCHEMA_VERSION,
             "dataset_provenance": reader.provenance(),
-            "source_training": str(source_root),
+            # Keep the repository-relative convention in the manifest for
+            # portability; source_root above is the resolved read path.
+            "source_training": str(Path(source_training)),
             "source_training_manifest_sha256": source_manifest_hash,
             "seed": seed,
             "splits": ["train", "validation"],
             "test_loaded": False,
+            "refit_protocol_version": REFIT_PROTOCOL_VERSION,
+            "rng_reset_policy": "reset Python, NumPy and PyTorch immediately before each refit model construction",
             "smoke": smoke,
             "max_incidents": max_incidents,
             "runtime": {"device": "cpu", "threads": next(iter(settings.values()))[0].threads, "deterministic_algorithms": True},
@@ -256,6 +291,7 @@ def run_ablation_experiment(
                     selected_config=selected_config,
                     refit_epoch_budget=epoch_budget,
                 )
+                reload_parity: dict[str, Any] = {}
                 for split, transformed in (
                     ("train", transformed_train),
                     ("validation", transformed_validation),
@@ -283,6 +319,14 @@ def run_ablation_experiment(
                     result_path = variant_dir / "results" / f"{variant.name}-{split}-{horizon}s.json"
                     evaluation.save(result_path)
                     save_json(variant_dir / "predictions" / f"{variant.name}-{split}-{horizon}s.json", {"records": _prediction_records(horizon_selected, predictions, horizon)})
+                    reload_parity[split] = verify_ablation_reload_parity(
+                        result.model,
+                        checkpoint,
+                        horizon_selected,
+                        split=split,
+                        horizon=horizon,
+                        batch_size=selected_config.batch_size,
+                    )
                 horizon_metadata = {
                     **result.metadata(),
                     "ablation_schema_version": ABLATION_SCHEMA_VERSION,
@@ -294,6 +338,16 @@ def run_ablation_experiment(
                     "train_incident_count": len({sample.incident_id for sample in horizon_train}),
                     "validation_incident_count": len({sample.incident_id for sample in horizon_validation}),
                     "checkpoint": str(checkpoint.relative_to(staging)),
+                    "refit_protocol_version": REFIT_PROTOCOL_VERSION,
+                    "model_state_fingerprint": model_state_fingerprint(result.model),
+                    "checkpoint_sha256": _sha256(checkpoint),
+                    "configuration_fingerprint": configuration_fingerprint({
+                        "architecture_config": result.model.config.as_dict(),
+                        "selected_training_config": selected_config.as_dict(),
+                        "actual_training_config": result.training_config.as_dict(),
+                        "refit_epoch_budget": epoch_budget,
+                    }),
+                    "reload_parity": reload_parity,
                 }
                 save_json(variant_dir / f"horizon-{horizon}s.json", horizon_metadata)
                 metadata["results"].append({"variant": variant.name, "horizon_seconds": horizon, "metadata": str((variant_dir / f"horizon-{horizon}s.json").relative_to(staging)), "checkpoint": str(checkpoint.relative_to(staging))})
@@ -326,7 +380,7 @@ def run_ablation_experiment(
         (staging / "experiment_manifest.incomplete.json").unlink()
         if destination.exists():
             raise FileExistsError(f"refusing to replace output created during ablation: {destination}")
-        staging.rename(destination)
+        promote_experiment_staging(staging, destination, kind="ablations", validator=validate_ablation_staging)
         return destination
     except BaseException as exc:
         try:
@@ -345,7 +399,17 @@ def main() -> int:
     parser.add_argument("--max-incidents", type=int)
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--smoke", action="store_true", help="bound both partitions to six incidents")
+    parser.add_argument("--finalize-staging", action="store_true", help="validate and promote completed staging without retraining")
+    parser.add_argument("--staging-dir", type=Path, help="explicit staging directory for --finalize-staging")
     args = parser.parse_args()
+    if args.finalize_staging:
+        if args.staging_dir is None:
+            raise TrainingContractError("--staging-dir is required with --finalize-staging")
+        report = promote_experiment_staging(args.staging_dir, args.output, kind="ablations", validator=validate_ablation_staging)
+        print(json.dumps({"status": "promoted", "destination": str(args.output), "attempts": report["attempts"]}, indent=2))
+        return 0
+    if args.staging_dir is not None:
+        raise TrainingContractError("--staging-dir requires --finalize-staging")
     run_ablation_experiment(args.dataset, args.output, seed=args.seed, source_training=args.source_training, max_incidents=args.max_incidents, smoke=args.smoke, threads=args.threads)
     return 0
 
