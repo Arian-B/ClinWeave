@@ -62,3 +62,34 @@ tmp/
 temp/
 *.tmp
 *.log
+
+# Additional ML virtual environments
+.venv-*/
+.ipynb_checkpoints/
+
+# Frontend build artifacts
+.next/
+.nuxt/
+.vite/
+.turbo/
+.vercel/
+.netlify/
+
+# ML experiment tracking
+mlruns/
+wandb/
+lightning_logs/
+tensorboard_logs/
+
+# Local databases
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+
+# Local credentials and certificates
+*.pem
+*.key
+*.pfx
+*.p12
