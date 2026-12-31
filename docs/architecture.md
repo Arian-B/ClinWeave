@@ -235,6 +235,26 @@ cutoff.
 
 ## System boundaries
 
+## Phase 3.1 operational RCA boundary
+
+`src/clinweave/rca/` provides a reusable inference boundary over causal graph
+windows. `IncidentInferenceInput` contains only an externally supplied trigger,
+an observation horizon, an operational incident identifier and graph windows.
+It contains no target service, fault type, severity, phase, split or injection
+metadata. `OperationalInputAdapter` accepts already encoded prepared steps or
+normalizes existing `MLGraphSnapshot` records with the frozen training
+statistics. `ReplayAdapter` is restricted to train and validation samples and
+strips supervision before inference.
+
+`OperationalRCAEngine` verifies the successor frozen registry before loading
+either the GATv2-GRU checkpoints or the XGBoost comparator. It does not retrain,
+refit normalization, inspect held-out samples or select a model from results.
+The result contains seven ranked services, uncalibrated scores, model
+provenance, analytical cutoff, telemetry masks/coverage and runtime. Partial
+history is reported explicitly; missing measurements and observed edges are
+never replaced or inferred. This checkpoint adds no API, frontend or recovery
+execution path.
+
 - **Backend and analytical engines:** Python package under `src/clinweave`; owns API boundaries, correlation, graph analysis, explanation, impact assessment, and recovery planning as they are implemented in later checkpoints.
 - **Simulated healthcare services:** `services/simulated`; synthetic workflow handlers only. They must not depend on real hospital systems.
 - **Observability configuration:** `observability`; local, reproducible configuration and schemas for synthetic telemetry.

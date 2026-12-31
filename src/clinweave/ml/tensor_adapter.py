@@ -65,7 +65,7 @@ class TensorSampleMetadata:
     horizon_seconds: int
     incident_trigger_utc: datetime
     cutoff_utc: datetime
-    target_service_index: int
+    target_service_index: int | None
     baseline_snapshot_ids: tuple[str, ...]
     incident_snapshot_ids: tuple[str, ...]
 
@@ -97,7 +97,7 @@ class TensorTemporalBatch:
     step_sample_indices: tuple[Any, ...]
     sequence_lengths: Any
     metadata: tuple[TensorSampleMetadata, ...]
-    target_service_index: Any
+    target_service_index: Any | None
 
     @property
     def batch_size(self) -> int:
@@ -186,11 +186,22 @@ def collate_temporal_samples(
     ordinary training, validation and tensor smoke paths retain their existing
     access policy.
     """
-    tensor_samples = tuple(
-        tensorize_sample(sample, authorize_test=authorize_test) for sample in samples
-    )
+    tensor_samples = tuple(tensorize_sample(sample, authorize_test=authorize_test) for sample in samples)
+    return collate_tensor_sequences(tensor_samples)
+
+
+def collate_tensor_sequences(tensor_samples: Iterable[TensorTemporalSample]) -> TensorTemporalBatch:
+    """Collate already-tensorized sequences without requiring supervision.
+
+    Training samples retain integer targets. Operational sequences carry
+    ``None`` targets and use the same temporal/PyG batching contract.
+    """
+    tensor_samples = tuple(tensor_samples)
     if not tensor_samples:
         raise TensorAdapterError("cannot collate an empty temporal batch")
+    target_values = [sample.metadata.target_service_index for sample in tensor_samples]
+    if any(value is None for value in target_values) and any(value is not None for value in target_values):
+        raise TensorAdapterError("tensor batch cannot mix supervised and label-free sequences")
     torch, Batch, _ = _runtime()
     max_time = max(sample.length for sample in tensor_samples)
     padding = torch.ones((len(tensor_samples), max_time), dtype=torch.bool)
@@ -209,5 +220,9 @@ def collate_temporal_samples(
         step_sample_indices=tuple(step_indices),
         sequence_lengths=torch.tensor([sample.length for sample in tensor_samples], dtype=torch.long),
         metadata=tuple(sample.metadata for sample in tensor_samples),
-        target_service_index=torch.tensor([sample.metadata.target_service_index for sample in tensor_samples], dtype=torch.long),
+        target_service_index=(
+            None
+            if target_values[0] is None
+            else torch.tensor(target_values, dtype=torch.long)
+        ),
     )

@@ -712,6 +712,20 @@ ablations and the final parity audit. No packages, live experiments, held-out
 test data, existing artifacts, containers, commits or pushes were used in this
 checkpoint.
 
+## Phase 3.1 — operational incident-driven RCA
+
+Added the label-free `src/clinweave/rca/` inference package. It accepts an
+external incident trigger and causally bounded prepared graph windows, or
+normalized `MLGraphSnapshot` windows using the existing training-fitted
+statistics. Replay is restricted to train and validation samples and does not
+pass supervised labels into inference.
+
+Added verified frozen GATv2-GRU and explicit XGBoost comparator loading,
+label-free tensor collation, deterministic seven-service ranking, telemetry
+coverage/missing-data reporting, JSON result serialization and the bounded
+`scripts/smoke_rca.py` replay command. No held-out samples, model weights,
+datasets, registries, containers or live telemetry were modified.
+
 ## Checkpoint 2.5B-R — Windows-safe staging promotion
 
 Added `scripts/experiment_promotion.py` to centralize final staging

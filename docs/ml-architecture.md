@@ -771,3 +771,29 @@ within one horizon, so derived horizons from the same incident are never
 treated as independent observations. JSON and Markdown reports explicitly
 state the 21-incident synthetic-test limitation and the training-baseline
 normalization caveat.
+
+## Phase 3.1 — operational incident-driven RCA
+
+`src/clinweave/rca/` defines the label-free operational inference boundary.
+`IncidentInferenceInput` contains an external incident trigger, one of the
+20/40/60-second horizons, an operational incident ID and causal graph windows.
+It has no target service, fault type, severity, phase, experiment split or
+fault-injection metadata. `OperationalInputAdapter.from_snapshots()` applies
+the existing serialized `NormalizationStats` and `encode_snapshot()` contract;
+already prepared numeric windows can be supplied through
+`from_prepared_steps()`.
+
+`ReplayAdapter` accepts only train or validation samples and discards their
+supervised labels before constructing an operational input. It never accepts
+the held-out split. `OperationalRCAEngine.from_registry()` calls the existing
+hash-verifying registry loader, loads the frozen GATv2-GRU checkpoints or the
+explicit XGBoost comparator, and performs inference without fitting or model
+selection.
+
+Results contain seven deterministically ranked services, raw uncalibrated
+scores, model provenance, analytical cutoff, inference runtime and explicit
+node/edge coverage and missing-measurement counts. Partial observation through
+the requested horizon is reported as `quality_status=partial`; no missing
+measurement or dependency edge is synthesized. The engine is not an API,
+failure predictor or recovery executor. `scripts/smoke_rca.py` runs a bounded
+train/validation replay only.

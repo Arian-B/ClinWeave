@@ -186,6 +186,23 @@ comparisons.
 ## Current status
 
 The repository contains the synthetic testbed, observability pipeline, causal
-graph dataset tooling and ML experiment framework through the frozen-model
-evaluation boundary. The real final held-out evaluation must be explicitly
-authorized and executed by the researcher.
+graph dataset tooling, frozen-model evaluation and operational replay RCA
+engine. Operational RCA accepts an external incident trigger and causal graph
+windows, then returns ranked services with explicit telemetry coverage. It does
+not predict failures, require fault labels, or execute recovery actions.
+
+Run a bounded validation replay with a verified frozen model:
+
+```powershell
+$Py = ".\.venv\Scripts\python.exe"
+& $Py scripts\smoke_rca.py `
+  --registry artifacts\model_registry\checkpoint-2-5C-successor `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --split validation `
+  --horizon 20 `
+  --model gatv2-gru
+```
+
+Use `--model xgboost-ranker` for the frozen comparator. Replay is restricted to
+training and validation data; live telemetry adapters are label-free and do
+not require the held-out partition.
