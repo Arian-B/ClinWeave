@@ -255,6 +255,23 @@ history is reported explicitly; missing measurements and observed edges are
 never replaced or inferred. This checkpoint adds no API, frontend or recovery
 execution path.
 
+## Phase 3.2 explainable operational RCA
+
+`src/clinweave/rca/explainability.py` explains an existing RCA result using
+normalized baseline-versus-incident values, explicit availability, declared
+feature modalities, bounded occlusion sensitivity and actual observed
+caller-to-callee dependencies. Physical units are omitted unless verified raw
+values or inverse-transformation metadata are supplied.
+
+Occlusion operates on immutable in-memory copies and rebuilds values, masks
+and observed-node availability consistently. It covers services, modalities,
+incident windows and observed edges within the supplied analytical cutoff.
+Signed score/rank changes are model sensitivity results, not causal proof or
+calibrated probabilities. Dependency paths are reported only when their
+directed edges are present in the causal graph; missing telemetry and empty
+graphs remain explicit limitations. No labels, fault metadata, phase labels or
+expected-topology edges are used.
+
 - **Backend and analytical engines:** Python package under `src/clinweave`; owns API boundaries, correlation, graph analysis, explanation, impact assessment, and recovery planning as they are implemented in later checkpoints.
 - **Simulated healthcare services:** `services/simulated`; synthetic workflow handlers only. They must not depend on real hospital systems.
 - **Observability configuration:** `observability`; local, reproducible configuration and schemas for synthetic telemetry.

@@ -199,3 +199,9 @@ class OperationalRCAEngine:
             telemetry_coverage=_coverage(input_data),
             inference_runtime_seconds=elapsed,
         )
+
+    def explain(self, input_data: IncidentInferenceInput, result: InferenceResult | None = None, *, config: Any = None):
+        """Return a bounded explanation for this engine's operational result."""
+        from .explainability import explain_inference
+
+        return explain_inference(self, input_data, result, config=config)

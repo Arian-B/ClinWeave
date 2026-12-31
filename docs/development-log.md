@@ -763,3 +763,19 @@ incident-level rankings, runtimes, shared metrics, Wilson intervals and paired
 bootstrap comparisons. It does not train, tune, refit normalization or modify
 any prior artifact. The real held-out evaluation was not executed in this
 checkpoint.
+
+## Checkpoint 3.2 — explainable incident-driven RCA
+
+Added `src/clinweave/rca/explainability.py` and
+`OperationalRCAEngine.explain()`. Explanations preserve the original result
+reference and provide normalized baseline/incident telemetry evidence,
+availability flags, bounded deterministic occlusion sensitivity, and actual
+caller-to-callee dependency evidence. Score and rank changes are explicitly
+model sensitivity rather than causal proof or calibrated certainty.
+
+Perturbations use immutable in-memory copies, rebuild node values and masks,
+retain causal cutoffs, and remove only observed edges. Missing telemetry and
+empty dependency graphs are reported rather than filled. Added focused tests
+and `--explain`/`--explanation-output` to `scripts/smoke_rca.py`. No registry,
+model, dataset, held-out sample, raw artifact, container or dependency was
+modified.

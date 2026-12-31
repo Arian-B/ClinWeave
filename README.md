@@ -206,3 +206,18 @@ $Py = ".\.venv\Scripts\python.exe"
 Use `--model xgboost-ranker` for the frozen comparator. Replay is restricted to
 training and validation data; live telemetry adapters are label-free and do
 not require the held-out partition.
+
+Add a bounded explanation to a replay:
+
+```powershell
+& $Py scripts\smoke_rca.py `
+  --registry artifacts\model_registry\checkpoint-2-5C-successor `
+  --dataset artifacts\ml_datasets\clinweave-final-001-2-1E `
+  --split validation --horizon 20 --model gatv2-gru `
+  --explain `
+  --explanation-output artifacts\rca_explanations\validation-20s.json
+```
+
+Explanations contain normalized telemetry evidence, bounded model-sensitivity
+results and actual observed dependencies. They do not claim causality or
+calibrated certainty and remain restricted to train/validation replay.

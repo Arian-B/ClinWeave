@@ -797,3 +797,25 @@ the requested horizon is reported as `quality_status=partial`; no missing
 measurement or dependency edge is synthesized. The engine is not an API,
 failure predictor or recovery executor. `scripts/smoke_rca.py` runs a bounded
 train/validation replay only.
+
+### Checkpoint 3.2 explainability contract
+
+`InferenceExplanation` keeps a reference to the original ranking and adds
+three structured sections: normalized telemetry evidence, fixed-candidate
+occlusion attributions, and observed dependency evidence. Evidence records
+include feature modality, window bounds, analytical cutoff, baseline and
+incident availability, and nullable deviations. Missing values remain absent;
+they are never treated as healthy zeros.
+
+The modality mapping is derived from `FEATURE_MODALITIES`, including
+baseline-derived channels through their declared base feature. Perturbations
+clear values and masks, rebuild `[7,60]` node feature rows, and preserve
+timestamps. Edge perturbations remove only observed edges. Work is bounded by
+`ExplanationConfig` and deterministic for deterministic frozen inference.
+
+Attributions report signed score and rank changes for a fixed original
+candidate. They are explicitly model-sensitivity measurements, not causal
+effects, calibrated probabilities, or cross-model score comparisons. The
+current operational value contract is normalized, so explanations state that
+physical units are unavailable. `scripts/smoke_rca.py --explain` emits the
+result and explanation while retaining the train/validation-only access rule.

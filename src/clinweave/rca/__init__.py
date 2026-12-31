@@ -10,6 +10,15 @@ from .contracts import (
 )
 from .adapters import OperationalInputAdapter, ReplayAdapter
 from .engine import OperationalRCAEngine, SUPPORTED_MODEL_IDS
+from .explainability import (
+    AttributionRecord,
+    DependencyEvidence,
+    ExplainabilityError,
+    ExplanationConfig,
+    InferenceExplanation,
+    TelemetryEvidence,
+    explain_inference,
+)
 
 __all__ = [
     "HORIZONS_SECONDS",
@@ -22,4 +31,11 @@ __all__ = [
     "ReplayAdapter",
     "OperationalRCAEngine",
     "SUPPORTED_MODEL_IDS",
+    "AttributionRecord",
+    "DependencyEvidence",
+    "ExplainabilityError",
+    "ExplanationConfig",
+    "InferenceExplanation",
+    "TelemetryEvidence",
+    "explain_inference",
 ]

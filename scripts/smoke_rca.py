@@ -26,6 +26,8 @@ def main() -> int:
     parser.add_argument("--horizon", type=int, choices=HORIZONS_SECONDS, default=20)
     parser.add_argument("--model", choices=("gatv2-gru", "xgboost-ranker"), default="gatv2-gru")
     parser.add_argument("--output", type=Path, help="optional JSON result path")
+    parser.add_argument("--explain", action="store_true", help="also produce bounded telemetry, attribution and dependency evidence")
+    parser.add_argument("--explanation-output", type=Path, help="optional JSON explanation path")
     args = parser.parse_args()
 
     reader = PreparedDatasetReader(args.dataset)
@@ -40,9 +42,14 @@ def main() -> int:
     replay = ReplayAdapter.from_samples(samples, incident_id=incident_id, horizon_seconds=args.horizon)
     engine = OperationalRCAEngine.from_registry(args.registry, model_id=args.model, repo_root=PROJECT_ROOT)
     result = engine.infer(replay)
+    explanation = engine.explain(replay, result) if args.explain else None
     payload = result.to_dict()
     if args.output:
         result.save(args.output)
+    if explanation is not None:
+        if args.explanation_output:
+            explanation.save(args.explanation_output)
+        payload = {"result": payload, "explanation": explanation.to_dict()}
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
 
