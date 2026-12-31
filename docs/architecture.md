@@ -300,6 +300,35 @@ for a synthetic controlled incident; fault activation, TTL expiration and
 `finally` cleanup remain owned by that runner. Without `--execute`, it only
 prints the commands and performs no infrastructure operation.
 
+## Phase 3.4 workflow impact and blast radius
+
+`src/clinweave/rca/impact.py` consumes a saved live RCA result and produces a
+typed JSON impact report. Workflow outcomes are deduplicated by correlation ID;
+gateway workflow operations provide request-level workflow identity, while
+status and duration fields provide measured success, error and latency evidence.
+Baseline deviations use only observations before the live incident trigger and
+incident observations whose measured completion is inside the analytical
+window.
+
+Blast radius is reverse reachability from the selected RCA candidate over
+observed caller-to-callee trace edges. A path is an inferred dependent-service
+impact, never a measured failure. The expected topology manifest and fault
+metadata are not read. Missing telemetry or unavailable edges produce explicit
+limitations and set `actionable_rca` to false; reports do not turn incomplete
+evidence into a confident impact claim.
+
+`scripts/assess_workflow_impact.py` reads a saved live result and writes an
+immutable report. Synthetic workflow criticality weights default to equal
+values and are configurable for research comparisons. Optional scenario
+observations are included only as a separate validation-only comparison.
+
+Workflow latency is taken from the measured `duration_ms` field in the
+structured gateway log evidence. If that field is absent, latency remains null
+and the report records an explicit availability limitation. Validation-only
+scenario comparisons are restricted to correlation IDs observed in the live
+result and to request completion times inside the same half-open analytical
+window; they do not replace live evidence or participate in RCA scoring.
+
 - **Backend and analytical engines:** Python package under `src/clinweave`; owns API boundaries, correlation, graph analysis, explanation, impact assessment, and recovery planning as they are implemented in later checkpoints.
 - **Simulated healthcare services:** `services/simulated`; synthetic workflow handlers only. They must not depend on real hospital systems.
 - **Observability configuration:** `observability`; local, reproducible configuration and schemas for synthetic telemetry.

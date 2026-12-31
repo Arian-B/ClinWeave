@@ -28,6 +28,16 @@ from .live import (
     LiveTelemetryCollector,
     build_live_input,
 )
+from .impact import (
+    BlastRadiusAssessment,
+    DependencyPath,
+    ImpactAssessmentError,
+    ImpactReport,
+    WorkflowImpact,
+    assess_live_result,
+    assess_live_result_file,
+    parse_criticality_weights,
+)
 
 __all__ = [
     "HORIZONS_SECONDS",
@@ -54,4 +64,12 @@ __all__ = [
     "LiveTelemetryCollection",
     "LiveTelemetryCollector",
     "build_live_input",
+    "BlastRadiusAssessment",
+    "DependencyPath",
+    "ImpactAssessmentError",
+    "ImpactReport",
+    "WorkflowImpact",
+    "assess_live_result",
+    "assess_live_result_file",
+    "parse_criticality_weights",
 ]

@@ -517,6 +517,11 @@ class LiveRCAService:
                 "service_name": entry.get("body", {}).get("service_name") or entry.get("stream", {}).get("service_name"),
                 "operation": entry.get("body", {}).get("operation"),
                 "status": entry.get("body", {}).get("status"),
+                # Preserve the measured gateway request duration from the
+                # structured application log.  Impact assessment must not
+                # reconstruct this from collection timing or scenario labels.
+                "duration_ms": entry.get("body", {}).get("duration_ms"),
+                "trace_id": entry.get("body", {}).get("trace_id"),
                 "timestamp": entry.get("body", {}).get("timestamp_utc") or entry.get("timestamp"),
             }
             for entry in _loki_entries(collection.raw.get("loki") or {})

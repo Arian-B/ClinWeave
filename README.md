@@ -30,6 +30,10 @@ Statistical / XGBoost / GATv2-GRU RCA
 Ranked service explanations and evaluation reports
 ```
 
+Workflow impact and blast-radius reports can be generated from a saved live
+RCA result. They use measured correlated workflow outcomes and observed trace
+edges; incomplete telemetry is reported as non-actionable.
+
 The testbed contains seven independently running FastAPI services:
 
 `gateway`, `auth`, `ehr`, `lab`, `pharmacy`, `billing`, and `records-store`.
@@ -70,6 +74,14 @@ python -m pytest -q
 
 The optional ML environment is separate from the healthcare service images.
 Use `requirements-ml-cpu.txt` for the pinned CPU stack.
+
+Assess a saved live result:
+
+```powershell
+& $Py scripts\assess_workflow_impact.py `
+  --live-result artifacts\live_rca_smoke\live-rca-result-r01.json `
+  --output artifacts\impact\live-rca-result-r01-impact.json
+```
 
 ## Run the synthetic testbed
 

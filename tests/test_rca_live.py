@@ -162,6 +162,8 @@ def test_live_service_builds_stable_causal_windows_and_separates_latencies(tmp_p
     assert payload["live_collection"]["query_padding_is_collection_only"] is True
     assert payload["observed_workflow_evidence"]
     assert payload["observed_dependency_evidence"]
+    assert payload["observed_workflow_evidence"][0]["duration_ms"] == 4.0
+    assert payload["observed_workflow_evidence"][0]["trace_id"] == TRACE_ID
 
 
 def test_live_missing_telemetry_is_bounded_and_explicit():

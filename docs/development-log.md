@@ -796,3 +796,23 @@ is read-only unless `--execute` is supplied. Added synthetic end-to-end live
 collector, graph, missing-telemetry and latency tests. No Docker operation,
 fault injection, model/dataset/registry change, held-out access, dependency
 installation, commit or push was performed.
+
+## Checkpoint 3.4 — workflow-aware impact and blast radius
+
+Added `src/clinweave/rca/impact.py` and
+`scripts/assess_workflow_impact.py`. Reports deduplicated correlated workflow
+outcomes, baseline-relative error and latency measurements, configurable
+synthetic criticality weights, measured service failures, and reverse
+reachability paths from the selected RCA candidate over observed trace edges.
+Measured failures and inferred dependent-service impact remain separate. Partial
+RCA quality produces explicit limitations and `actionable_rca=false`; optional
+scenario observations are included only in a validation-only comparison.
+
+## Checkpoint 3.4 validation refinement
+
+Preserved measured gateway request durations and trace IDs in live workflow
+evidence so impact reports can calculate latency only from available telemetry.
+Missing durations remain null with an explicit limitation. Tightened the
+validation-only comparison to match live-observed correlation IDs and require
+scenario request completion timestamps within the live analytical window;
+out-of-window and unmatched records are reported rather than counted.
