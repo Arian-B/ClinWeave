@@ -15,7 +15,7 @@ from typing import Any, Iterable
 from .evaluation import (
     PreparedGraphStep,
     PreparedSample,
-    TestDataAccessError,
+    validate_inference_access,
     validate_prepared_sample_temporal,
 )
 
@@ -143,11 +143,19 @@ def tensorize_step(step: PreparedGraphStep) -> TensorGraphStep:
     return TensorGraphStep(data, step.window_start_utc, step.window_end_utc, step.analysis_cutoff_utc)
 
 
-def tensorize_sample(sample: PreparedSample) -> TensorTemporalSample:
-    """Convert a train/validation prepared sample after shared causal checks."""
-    if sample.split == "test":
-        raise TestDataAccessError("tensor preparation does not authorize the held-out test split")
-    if sample.split not in {"train", "validation"}:
+def tensorize_sample(
+    sample: PreparedSample,
+    *,
+    authorize_test: bool = False,
+) -> TensorTemporalSample:
+    """Convert a prepared sample after shared causal and access checks.
+
+    Test samples remain denied by default.  The final held-out evaluator is the
+    only caller that may explicitly pass ``authorize_test=True``; the flag is
+    propagated here so authorization cannot be lost at the tensor boundary.
+    """
+    validate_inference_access(sample, authorize_test=authorize_test)
+    if sample.split not in {"train", "validation", "test"}:
         raise TensorAdapterError(f"unsupported tensor sample partition: {sample.split}")
     try:
         validate_prepared_sample_temporal(sample)
@@ -167,9 +175,20 @@ def tensorize_sample(sample: PreparedSample) -> TensorTemporalSample:
     return TensorTemporalSample(tuple(tensorize_step(step) for step in sample.model_sequence), metadata)
 
 
-def collate_temporal_samples(samples: Iterable[PreparedSample]) -> TensorTemporalBatch:
-    """Collate variable-length samples with PyG edge offsets per time index."""
-    tensor_samples = tuple(tensorize_sample(sample) for sample in samples)
+def collate_temporal_samples(
+    samples: Iterable[PreparedSample],
+    *,
+    authorize_test: bool = False,
+) -> TensorTemporalBatch:
+    """Collate variable-length samples with PyG edge offsets per time index.
+
+    ``authorize_test`` is intentionally keyword-only and defaults to deny, so
+    ordinary training, validation and tensor smoke paths retain their existing
+    access policy.
+    """
+    tensor_samples = tuple(
+        tensorize_sample(sample, authorize_test=authorize_test) for sample in samples
+    )
     if not tensor_samples:
         raise TensorAdapterError("cannot collate an empty temporal batch")
     torch, Batch, _ = _runtime()

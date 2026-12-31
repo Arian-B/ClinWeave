@@ -370,7 +370,7 @@ def _predict(
     model.eval()
     with torch.no_grad():
         for batch_samples in _batches(samples, batch_size):
-            batch = collate_temporal_samples(batch_samples)
+            batch = collate_temporal_samples(batch_samples, authorize_test=authorize_test)
             for sample, output in zip(batch_samples, model.predict_outputs(batch)):
                 outputs[sample.sample_id] = output
     return outputs

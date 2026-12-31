@@ -107,6 +107,18 @@ def test_test_partition_is_rejected():
         tensorize_sample(test_sample)
 
 
+def test_authorized_test_partition_reaches_real_tensorization_and_collation():
+    start = datetime(2027, 1, 1, tzinfo=UTC)
+    test_sample = _sample("authorized-test", (_step(start),), split="test")
+
+    tensor_sample = tensorize_sample(test_sample, authorize_test=True)
+    batch = collate_temporal_samples((test_sample,), authorize_test=True)
+
+    assert tensor_sample.metadata.split == "test"
+    assert tuple(batch.graphs[0].x.shape) == (7, 60)
+    assert batch.target_service_index.tolist() == [4]
+
+
 def test_invalid_temporal_sequence_is_rejected_before_tensorization():
     start = datetime(2027, 1, 1, tzinfo=UTC)
     first = _step(start)

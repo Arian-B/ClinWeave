@@ -10,6 +10,7 @@ from clinweave.ml.evaluation import PreparedGraphStep, PreparedLabel, PreparedSa
 from clinweave.ml.gat_gru import GATGRUError, GATv2GRUConfig, GATv2GRURCA
 from clinweave.ml.inventory import SERVICES
 from clinweave.ml.tensor_adapter import collate_temporal_samples
+from clinweave.ml.training import predict_with_trained_model
 
 
 UTC = timezone.utc
@@ -149,6 +150,18 @@ def test_eval_mode_is_deterministic_and_labels_metadata_are_not_inputs():
     alternate = model(_batch(alternate_label))
     assert torch.equal(first, second)
     assert torch.allclose(first, alternate)
+
+
+def test_authorized_held_out_inference_runs_real_tensor_batch_and_neural_forward():
+    start = datetime(2027, 1, 1, tzinfo=UTC)
+    sample = _sample("authorized-test", (_step(start),), split="test")
+    model = GATv2GRURCA(GATv2GRUConfig(dropout=0.0, random_seed=17))
+
+    outputs = predict_with_trained_model(model, (sample,), authorize_test=True)
+
+    assert tuple(outputs) == (sample.sample_id,)
+    assert len(outputs[sample.sample_id].scores) == len(SERVICES)
+    assert all(torch.isfinite(torch.tensor(outputs[sample.sample_id].scores)))
 
 
 def test_invalid_tensor_batch_is_rejected():
