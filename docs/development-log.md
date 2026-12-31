@@ -779,3 +779,20 @@ empty dependency graphs are reported rather than filled. Added focused tests
 and `--explain`/`--explanation-output` to `scripts/smoke_rca.py`. No registry,
 model, dataset, held-out sample, raw artifact, container or dependency was
 modified.
+
+## Checkpoint 3.3 — live incident-driven RCA
+
+Added `src/clinweave/rca/live.py` with bounded Prometheus, Loki and Tempo
+collection, independent Tempo discovery, query-padding metadata, modality
+quality, observed correlation IDs and separate collection/inference latency.
+Live graph construction reuses the existing graph feature schema and causal
+window functions, materializes all seven services, applies the frozen
+training normalizer and keeps observed trace edges and masks intact.
+
+Added `scripts/live_rca.py` for direct label-free operational inference and
+`scripts/smoke_live_rca.py` for a controlled synthetic incident procedure.
+The latter delegates fault TTL and cleanup to the existing scenario runner and
+is read-only unless `--execute` is supplied. Added synthetic end-to-end live
+collector, graph, missing-telemetry and latency tests. No Docker operation,
+fault injection, model/dataset/registry change, held-out access, dependency
+installation, commit or push was performed.

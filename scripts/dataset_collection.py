@@ -131,6 +131,49 @@ def loki_query(
     }
 
 
+def loki_window_query(
+    client: httpx.Client,
+    start_at_utc: str,
+    end_at_utc: str,
+    base_url: str = DEFAULT_LOKI_URL,
+    limit: int = DEFAULT_LOKI_LIMIT,
+) -> dict[str, Any]:
+    """Return structured application logs for a bounded trigger window.
+
+    Operational inference has no experiment-side list of workflow correlation
+    IDs.  The non-empty service selector is therefore used for discovery, and
+    the graph adapter later filters records strictly by analytical timestamps.
+    """
+    if limit < 1:
+        raise ValueError("Loki limit must be positive")
+    params = {
+        "query": '{service_name=~".+"}',
+        "start": int(_unix_seconds(start_at_utc) * 1_000_000_000),
+        "end": int(_unix_seconds(end_at_utc) * 1_000_000_000),
+        "limit": limit,
+        "direction": "forward",
+    }
+    response = _get_json(client, f"{base_url.rstrip('/')}/loki/api/v1/query_range", params)
+    value_count = sum(
+        len(stream.get("values", []))
+        for stream in response.get("data", {}).get("result", [])
+        if isinstance(stream, dict)
+    )
+    return {
+        "queries": [{
+            "correlation_id": None,
+            "response": response,
+        }],
+        "requested_correlation_count": None,
+        "collected_correlation_count": None,
+        "truncated": value_count >= limit,
+        "truncated_correlation_ids": [],
+        "returned_entry_count": value_count,
+        "query_limit": limit,
+        "query_mode": "bounded_service_stream_discovery",
+    }
+
+
 def _tempo_trace_id(item: dict[str, Any]) -> str | None:
     value = item.get("traceID") or item.get("traceId")
     return canonical_trace_id(value) if value else None

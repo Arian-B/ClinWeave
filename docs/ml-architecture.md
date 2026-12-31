@@ -819,3 +819,28 @@ effects, calibrated probabilities, or cross-model score comparisons. The
 current operational value contract is normalized, so explanations state that
 physical units are unavailable. `scripts/smoke_rca.py --explain` emits the
 result and explanation while retaining the train/validation-only access rule.
+
+## Checkpoint 3.3 — live telemetry RCA adapter
+
+`src/clinweave/rca/live.py` adds the bounded live collection boundary without
+changing trained models or prepared data. `LiveRCAConfig` controls endpoint
+URLs, HTTP timeouts, ingestion deadline, retry count, query padding, Tempo
+batch limits and the number of historical 20-second windows. The collector
+queries Prometheus, Loki and Tempo independently; Loki-derived trace IDs are
+only supplemental to Tempo discovery. Modality request time is recorded
+separately from total collection time.
+
+The graph adapter constructs an in-memory baseline phase and an incident phase
+from the raw query payloads, then uses the existing graph feature functions,
+feature schema, causal window policy and training-fitted `NormalizationStats`.
+The output has seven stable nodes per step, actual directed trace edges, node
+and edge masks, observed-node availability and no labels. Collection padding
+is never passed as an analytical window.
+
+`LiveRCAService` returns `LiveRCAResult`, containing the existing inference
+result, optional Checkpoint 3.2 explanation, graph-window audit, collection
+quality/latency, workflow correlation evidence and observed dependency
+evidence. Delayed or missing modalities are reported as partial quality, not
+converted to healthy values. `scripts/live_rca.py` runs this path; it requires
+the existing frozen registry and training-baseline normalizer but does not
+authorize or load the held-out split.

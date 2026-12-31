@@ -163,10 +163,17 @@ class TelemetryCoverage:
     requested_cutoff_utc: datetime
     incomplete_horizon: bool
     baseline_history_sufficient: bool
+    # Live collection quality is intentionally separate from graph-window
+    # completeness.  Replay and ordinary inference retain the default
+    # complete value; live collection can downgrade it without changing the
+    # causal window measurements or masks.
+    telemetry_quality_status: str = "complete"
+    telemetry_missing_modalities: tuple[str, ...] = ()
+    telemetry_errors: tuple[str, ...] = ()
 
     @property
     def quality_status(self) -> str:
-        return "complete" if not self.incomplete_horizon else "partial"
+        return "complete" if not self.incomplete_horizon and self.telemetry_quality_status == "complete" else "partial"
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -187,6 +194,9 @@ class TelemetryCoverage:
             "requested_cutoff_utc": self.requested_cutoff_utc.isoformat(),
             "incomplete_horizon": self.incomplete_horizon,
             "baseline_history_sufficient": self.baseline_history_sufficient,
+            "telemetry_quality_status": self.telemetry_quality_status,
+            "telemetry_missing_modalities": list(self.telemetry_missing_modalities),
+            "telemetry_errors": list(self.telemetry_errors),
             "history_warning": None if self.baseline_history_sufficient else "fewer than three historical baseline windows were supplied",
             "quality_status": self.quality_status,
         }

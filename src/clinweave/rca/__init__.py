@@ -19,6 +19,15 @@ from .explainability import (
     TelemetryEvidence,
     explain_inference,
 )
+from .live import (
+    LiveRCAConfig,
+    LiveRCAError,
+    LiveRCAResult,
+    LiveRCAService,
+    LiveTelemetryCollection,
+    LiveTelemetryCollector,
+    build_live_input,
+)
 
 __all__ = [
     "HORIZONS_SECONDS",
@@ -38,4 +47,11 @@ __all__ = [
     "InferenceExplanation",
     "TelemetryEvidence",
     "explain_inference",
+    "LiveRCAConfig",
+    "LiveRCAError",
+    "LiveRCAResult",
+    "LiveRCAService",
+    "LiveTelemetryCollection",
+    "LiveTelemetryCollector",
+    "build_live_input",
 ]

@@ -272,6 +272,34 @@ directed edges are present in the causal graph; missing telemetry and empty
 graphs remain explicit limitations. No labels, fault metadata, phase labels or
 expected-topology edges are used.
 
+## Phase 3.3 live incident-driven RCA
+
+`LiveTelemetryCollector` reuses the existing Prometheus range query, generic
+Loki stream query, Tempo independent discovery and bounded trace retrieval
+helpers. It accepts an external UTC trigger and requests 20, 40 or 60 seconds
+of observation, while querying up to three preceding 20-second windows for
+historical context. Query padding is recorded as collection metadata only.
+
+`build_live_input()` creates full 20-second windows from the actual telemetry
+range, materializes the canonical seven services, preserves masked features
+and observed trace edges, applies the frozen training normalizer, and passes
+the resulting label-free input to the existing GATv2-GRU or XGBoost engine.
+Each snapshot is filtered by its own window end and analytical cutoff; padded
+observations cannot enter the feature sequence.
+
+`LiveRCAResult` records collection latency separately from inference latency,
+modality quality, bounded retry attempts, observed workflow correlation
+evidence and actual dependency edges. Missing or delayed telemetry produces a
+partial-quality result rather than fabricated measurements. The live path does
+not consume target services, fault types, severity, phases, expected topology
+or held-out data.
+
+`scripts/live_rca.py` is the direct operational CLI. The separate
+`scripts/smoke_live_rca.py` procedure can execute the existing scenario runner
+for a synthetic controlled incident; fault activation, TTL expiration and
+`finally` cleanup remain owned by that runner. Without `--execute`, it only
+prints the commands and performs no infrastructure operation.
+
 - **Backend and analytical engines:** Python package under `src/clinweave`; owns API boundaries, correlation, graph analysis, explanation, impact assessment, and recovery planning as they are implemented in later checkpoints.
 - **Simulated healthcare services:** `services/simulated`; synthetic workflow handlers only. They must not depend on real hospital systems.
 - **Observability configuration:** `observability`; local, reproducible configuration and schemas for synthetic telemetry.

@@ -221,3 +221,25 @@ Add a bounded explanation to a replay:
 Explanations contain normalized telemetry evidence, bounded model-sensitivity
 results and actual observed dependencies. They do not claim causality or
 calibrated certainty and remain restricted to train/validation replay.
+
+Run live RCA against the local observability APIs with a verified frozen model:
+
+```powershell
+& $Py scripts\live_rca.py `
+  --registry artifacts\model_registry\checkpoint-2-5C-successor `
+  --normalization artifacts\ml_datasets\clinweave-final-001-2-1E\normalization\training_baseline_stats.json `
+  --model gatv2-gru --incident-id live-incident-001 `
+  --trigger-utc "2027-01-01T12:00:00+00:00" --horizon 20 `
+  --output artifacts\live_rca\live-incident-001.json
+```
+
+The live collector uses bounded Prometheus, Loki and Tempo polling with up to
+three historical 20-second baseline windows. Collection padding is excluded
+from graph features. For a controlled synthetic incident, use the dry-run
+first and let the existing scenario runner own fault TTL and cleanup:
+
+```powershell
+& $Py scripts\smoke_live_rca.py `
+  --target-service lab --fault-type http_503 --severity 1.0 `
+  --execute
+```
