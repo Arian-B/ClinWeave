@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import copy
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -21,6 +22,7 @@ from .inventory import INVENTORY_VERSION, SERVICES
 
 
 REGISTRY_SCHEMA_VERSION = "2.5C-1"
+SUCCESSOR_REGISTRY_SCHEMA_VERSION = "2.5C-successor-1"
 REGISTRY_FILENAME = "freeze_manifest.json"
 FROZEN_MODEL_IDS = (
     "uniform-random",
@@ -37,6 +39,17 @@ FROZEN_MODEL_IDS = (
     "metrics-only",
 )
 ABLATION_MODEL_IDS = frozenset(FROZEN_MODEL_IDS[6:])
+SUCCESSOR_SOURCE_ALLOWLIST = frozenset({
+    "scripts/create_successor_registry.py",
+    "scripts/evaluate_frozen_models.py",
+    "scripts/freeze_models.py",
+    "scripts/verify_successor_registry.py",
+    "src/clinweave/ml/baselines.py",
+    "src/clinweave/ml/evaluation.py",
+    "src/clinweave/ml/model_registry.py",
+    "src/clinweave/ml/training.py",
+    "src/clinweave/ml/xgb_baseline.py",
+})
 
 
 class RegistryError(ValueError):
@@ -88,6 +101,13 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _repo_path(value: Path | str, repo_root: Path) -> Path:
     return resolve_repository_path(value, repo_root=repo_root)
+
+
+def _manifest_path(value: Path | str, repo_root: Path) -> Path:
+    path = _repo_path(value, repo_root)
+    if path.is_dir():
+        path /= REGISTRY_FILENAME
+    return path
 
 
 def _relative(path: Path, repo_root: Path) -> str:
@@ -306,6 +326,155 @@ def _parity_evidence(path: Path, repo_root: Path) -> dict[str, Any]:
     return {"path": _relative(path, repo_root), "sha256": sha256_file(path), "status": payload["status"]}
 
 
+def _registry_records(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for model in manifest.get("models", []):
+        if not isinstance(model, dict):
+            continue
+        for item in model.get("files", []):
+            if isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("sha256"), str):
+                records.append({
+                    "path": item["path"].replace("\\", "/"),
+                    "sha256": item["sha256"],
+                    "referenced_by": [model.get("model_id")],
+                })
+    dataset = manifest.get("dataset")
+    if isinstance(dataset, dict) and isinstance(dataset.get("path"), str) and isinstance(dataset.get("manifest_sha256"), str):
+        records.append({
+            "path": dataset["path"].replace("\\", "/"),
+            "sha256": dataset["manifest_sha256"],
+            "referenced_by": ["dataset"],
+        })
+    merged: dict[str, dict[str, Any]] = {}
+    for record in records:
+        current = merged.setdefault(record["path"], {"path": record["path"], "sha256": record["sha256"], "referenced_by": []})
+        if current["sha256"] != record["sha256"]:
+            raise RegistryError(f"registry contains conflicting hashes for {record['path']}")
+        current["referenced_by"].extend(item for item in record["referenced_by"] if item not in current["referenced_by"])
+    return [merged[path] for path in sorted(merged)]
+
+
+def audit_registry_artifacts(path: Path | str, *, repo_root: Path | None = None) -> dict[str, Any]:
+    """Audit every artifact hash referenced by a registry without mutating it."""
+    root = (repo_root or repository_root()).resolve()
+    manifest_path = _manifest_path(path, root)
+    manifest = _read_json(manifest_path)
+    artifacts: list[dict[str, Any]] = []
+    for record in _registry_records(manifest):
+        artifact = _repo_path(record["path"], root)
+        actual = sha256_file(artifact) if artifact.is_file() else None
+        artifacts.append({
+            **record,
+            "actual_sha256": actual,
+            "matches": actual == record["sha256"],
+        })
+    mismatches = [item for item in artifacts if not item["matches"]]
+    return {
+        "registry_path": _relative(manifest_path, root),
+        "registry_sha256": sha256_file(manifest_path),
+        "schema_version": manifest.get("schema_version"),
+        "unique_artifact_count": len(artifacts),
+        "artifact_count_with_references": sum(len(item["referenced_by"]) for item in artifacts),
+        "artifacts": artifacts,
+        "mismatches": mismatches,
+    }
+
+
+def _working_tree_revision(repo_root: Path, original_revision: str) -> str:
+    digest = hashlib.sha256()
+    for relative in sorted(SUCCESSOR_SOURCE_ALLOWLIST):
+        path = repo_root / relative
+        if path.is_file():
+            digest.update(relative.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+    return f"working-tree:{digest.hexdigest()}"
+
+
+def _source_change_audit(repo_root: Path, original_revision: str) -> dict[str, Any]:
+    try:
+        result = subprocess.run(
+            ["git", "diff", "--name-only", original_revision, "--"],
+            cwd=repo_root,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RegistryError("cannot inspect source changes against the frozen revision") from exc
+    changed = {path.replace("\\", "/") for path in result.stdout.splitlines() if path}
+    try:
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=all"],
+            cwd=repo_root,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RegistryError("cannot inspect untracked source changes") from exc
+    for line in status.stdout.splitlines():
+        if line.startswith("?? "):
+            changed.add(line[3:].replace("\\", "/"))
+    changed = sorted(changed)
+    source_changed = [path for path in changed if path.startswith(("src/", "scripts/")) and path.endswith(".py")]
+    unexpected = sorted(set(source_changed) - SUCCESSOR_SOURCE_ALLOWLIST)
+    if unexpected:
+        raise RegistryError(f"corrective source changes exceed the successor allowlist: {unexpected}")
+    return {
+        "original_revision": original_revision,
+        "changed_source_files": source_changed,
+        "unexpected_source_files": unexpected,
+        "scope": "authorization, repository path resolution and evaluation infrastructure only",
+    }
+
+
+def _validate_successor_provenance(manifest: dict[str, Any], manifest_path: Path, root: Path) -> None:
+    successor = manifest.get("successor_of")
+    correction = manifest.get("provenance_correction")
+    if not isinstance(successor, dict) or not isinstance(correction, dict):
+        raise RegistryError("successor registry provenance is missing")
+    original_path = _manifest_path(successor.get("path", ""), root)
+    if not original_path.is_file() or sha256_file(original_path) != successor.get("sha256"):
+        raise RegistryError("successor registry does not match its original frozen registry")
+    original = _read_json(original_path)
+    if original.get("schema_version") != REGISTRY_SCHEMA_VERSION or original.get("status") != "frozen":
+        raise RegistryError("successor source is not the original frozen registry")
+    if manifest.get("original_code_revision") != original.get("code_revision"):
+        raise RegistryError("successor original code revision does not match the frozen registry")
+    changes = correction.get("changed_source_artifacts")
+    if not isinstance(changes, list) or not changes:
+        raise RegistryError("successor source artifact changes are missing")
+    if manifest.get("code_revision") != correction.get("corrected_code_revision"):
+        raise RegistryError("successor corrected code revision is inconsistent")
+    changed_paths: set[str] = set()
+    for item in changes:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            raise RegistryError("malformed successor source artifact change")
+        path = item["path"].replace("\\", "/")
+        if path in changed_paths or path not in SUCCESSOR_SOURCE_ALLOWLIST:
+            raise RegistryError("successor source artifact is outside the approved correction scope")
+        changed_paths.add(path)
+        actual = sha256_file(_repo_path(path, root))
+        if item.get("old_sha256") == item.get("new_sha256") or actual != item.get("new_sha256"):
+            raise RegistryError(f"successor source artifact hash is invalid: {path}")
+    old_models = original.get("models")
+    new_models = manifest.get("models")
+    if not isinstance(old_models, list) or not isinstance(new_models, list):
+        raise RegistryError("successor model entries are malformed")
+    normalized_new = copy.deepcopy(new_models)
+    for model in normalized_new:
+        for item in model.get("files", []):
+            path = item.get("path", "").replace("\\", "/")
+            for change in changes:
+                if change["path"].replace("\\", "/") == path:
+                    item["sha256"] = change["old_sha256"]
+    if normalized_new != old_models:
+        raise RegistryError("successor changed model configuration or non-corrective artifact records")
+
+
 def freeze_model_registry(
     dataset: Path | str,
     output: Path | str,
@@ -380,15 +549,97 @@ def freeze_model_registry(
     return destination
 
 
+def create_successor_registry(
+    original: Path | str,
+    output: Path | str,
+    *,
+    repo_root: Path | None = None,
+    correction_reason: str = "Default-deny held-out inference and repository-safe final evaluation integration correction.",
+    corrected_revision: str | None = None,
+) -> Path:
+    """Create a hash-verified successor without changing the frozen registry.
+
+    Only protected source hashes for the approved inference/evaluation
+    correction may change. Model weights, configurations, schemas, and dataset
+    provenance must remain byte-for-byte represented by the original manifest.
+    """
+    root = (repo_root or repository_root()).resolve()
+    original_path = _manifest_path(original, root)
+    destination = _repo_path(output, root)
+    staging = destination.with_name(destination.name + ".tmp")
+    if destination.exists() or staging.exists():
+        raise RegistryError("successor registry output or staging directory already exists")
+    original_manifest = _read_json(original_path)
+    if original_manifest.get("schema_version") != REGISTRY_SCHEMA_VERSION or original_manifest.get("status") != "frozen":
+        raise RegistryError("successor source must be the original frozen registry")
+    if original_manifest.get("test_loaded") is not False:
+        raise RegistryError("successor source claims held-out test access")
+    audit = audit_registry_artifacts(original_path, repo_root=root)
+    mismatches = audit["mismatches"]
+    changed_paths = {item["path"] for item in mismatches}
+    protected_source_paths = {"src/clinweave/ml/baselines.py", "src/clinweave/ml/xgb_baseline.py"}
+    if changed_paths != protected_source_paths:
+        raise RegistryError(f"registry mismatches are outside the controlled correction: {sorted(changed_paths)}")
+    source_audit = _source_change_audit(root, str(original_manifest["code_revision"]))
+    corrected = corrected_revision or _working_tree_revision(root, str(original_manifest["code_revision"]))
+    successor = copy.deepcopy(original_manifest)
+    successor["schema_version"] = SUCCESSOR_REGISTRY_SCHEMA_VERSION
+    successor["registry_id"] = f"{original_manifest.get('registry_id', 'registry')}-successor"
+    successor["code_revision"] = corrected
+    successor["original_code_revision"] = original_manifest.get("code_revision")
+    successor["successor_of"] = {
+        "path": _relative(original_path, root),
+        "sha256": sha256_file(original_path),
+        "registry_id": original_manifest.get("registry_id"),
+        "code_revision": original_manifest.get("code_revision"),
+    }
+    changes: list[dict[str, Any]] = []
+    for item in mismatches:
+        changes.append({
+            "path": item["path"],
+            "old_sha256": item["sha256"],
+            "new_sha256": item["actual_sha256"],
+            "referenced_by": item["referenced_by"],
+        })
+        for model in successor["models"]:
+            for artifact in model.get("files", []):
+                if artifact.get("path", "").replace("\\", "/") == item["path"]:
+                    artifact["sha256"] = item["actual_sha256"]
+    successor["provenance_correction"] = {
+        "reason": correction_reason,
+        "original_registry_sha256": sha256_file(original_path),
+        "original_code_revision": original_manifest.get("code_revision"),
+        "corrected_code_revision": corrected,
+        "source_change_audit": source_audit,
+        "changed_source_artifacts": changes,
+        "unchanged_invariants": {
+            "trained_weights": True,
+            "selected_configurations": True,
+            "feature_schemas": True,
+            "normalization_provenance": True,
+            "split_assignments": True,
+            "refit_parity_evidence": True,
+            "model_ids_horizons_and_acceptance_criteria": True,
+        },
+        "held_out_data_accessed": False,
+    }
+    staging.mkdir(parents=True, exist_ok=False)
+    (staging / REGISTRY_FILENAME).write_text(json.dumps(successor, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    load_and_verify_registry(staging, repo_root=root)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging.rename(destination)
+    return destination
+
+
 def load_and_verify_registry(path: Path | str, *, repo_root: Path | None = None) -> dict[str, Any]:
     """Verify the freeze manifest and every referenced artifact hash."""
     root = (repo_root or repository_root()).resolve()
-    manifest_path = _repo_path(path, root)
-    if manifest_path.is_dir():
-        manifest_path /= REGISTRY_FILENAME
+    manifest_path = _manifest_path(path, root)
     manifest = _read_json(manifest_path)
-    if manifest.get("schema_version") != REGISTRY_SCHEMA_VERSION or manifest.get("status") != "frozen":
+    if manifest.get("schema_version") not in {REGISTRY_SCHEMA_VERSION, SUCCESSOR_REGISTRY_SCHEMA_VERSION} or manifest.get("status") != "frozen":
         raise RegistryError("freeze manifest is incomplete or unsupported")
+    if manifest.get("schema_version") == SUCCESSOR_REGISTRY_SCHEMA_VERSION:
+        _validate_successor_provenance(manifest, manifest_path, root)
     if manifest.get("test_loaded") is not False or tuple(manifest.get("services", ())) != SERVICES:
         raise RegistryError("freeze manifest has unauthorized test access or incompatible inventory")
     models = manifest.get("models")
