@@ -83,6 +83,19 @@ Assess a saved live result:
   --output artifacts\impact\live-rca-result-r01-impact.json
 ```
 
+Generate an advisory recovery plan from saved RCA and impact reports:
+
+```powershell
+& $Py scripts\plan_recovery.py `
+  --live-result artifacts\live_rca_smoke\results\live-rca-87ed5e84.json `
+  --impact-report artifacts\impact\live-rca-87ed5e84-impact-refined-r01.json `
+  --output artifacts\recovery\live-rca-87ed5e84-plan-r01.json
+```
+
+The planner orders observed prerequisites before callers, separates
+investigation, remediation and verification, and never executes infrastructure
+commands. State-changing recommendations require human approval.
+
 ## Run the synthetic testbed
 
 From the repository root:

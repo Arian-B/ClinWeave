@@ -816,3 +816,14 @@ Missing durations remain null with an explicit limitation. Tightened the
 validation-only comparison to match live-observed correlation IDs and require
 scenario request completion timestamps within the live analytical window;
 out-of-window and unmatched records are reported rather than counted.
+
+## Phase 4.1 — explainable dependency-aware recovery planning
+
+Added `src/clinweave/recovery/` and `scripts/plan_recovery.py`. The advisory
+planner creates deterministic investigation, measured-candidate remediation
+and recovery-verification steps using RCA quality, measured failures,
+workflow-impact priority and observed dependency edges. Caller-to-callee
+relationships order callees before callers, while cycles and missing edges are
+reported explicitly. No infrastructure commands are emitted or executed;
+state-changing recommendations require human approval. Ground-truth fault and
+scenario metadata are ignored.

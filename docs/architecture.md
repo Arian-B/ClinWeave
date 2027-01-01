@@ -329,6 +329,22 @@ scenario comparisons are restricted to correlation IDs observed in the live
 result and to request completion times inside the same half-open analytical
 window; they do not replace live evidence or participate in RCA scoring.
 
+## Phase 4.1 advisory recovery planning
+
+`src/clinweave/recovery/` consumes only saved operational RCA and workflow
+impact evidence. It derives deterministic investigation, remediation and
+recovery-verification steps from measured service failures, synthetic workflow
+criticality and observed caller-to-callee edges. For an observed caller->callee
+edge, the callee is treated as a prerequisite for caller recovery. Cycles are
+reported and resolved with stable inventory order; isolated or incomplete
+graphs do not receive fabricated dependencies.
+
+The planner is advisory-only. It emits no Docker or infrastructure commands.
+Only an actionable candidate with measured failure evidence receives a
+state-changing remediation recommendation, and every such step requires human
+approval. Uncertain RCA or incomplete telemetry produces investigation-only
+plans and avoids automatic restarts of healthy services.
+
 - **Backend and analytical engines:** Python package under `src/clinweave`; owns API boundaries, correlation, graph analysis, explanation, impact assessment, and recovery planning as they are implemented in later checkpoints.
 - **Simulated healthcare services:** `services/simulated`; synthetic workflow handlers only. They must not depend on real hospital systems.
 - **Observability configuration:** `observability`; local, reproducible configuration and schemas for synthetic telemetry.
