@@ -827,3 +827,16 @@ relationships order callees before callers, while cycles and missing edges are
 reported explicitly. No infrastructure commands are emitted or executed;
 state-changing recommendations require human approval. Ground-truth fault and
 scenario metadata are ignored.
+
+## Checkpoint 5.1 — integrated FastAPI backend
+
+Added `src/clinweave/api/` and integrated `clinweave.app` endpoints for health,
+readiness, supported models, incident submission, bounded job status and
+complete results. The analysis service reuses the existing live telemetry,
+RCA, explanation, workflow-impact and advisory recovery components without
+executing remediation. Live and allowlisted replay requests are distinct;
+reports are persisted under `artifacts/incident_reports/` and never modify
+research artifacts. Input validation rejects arbitrary paths, labels, fault
+metadata and unsupported horizons. Added API orchestration tests and replay
+boundary coverage. No packages, containers, experiments, held-out samples,
+commits or pushes were used.

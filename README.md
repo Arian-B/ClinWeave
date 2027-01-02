@@ -96,6 +96,26 @@ The planner orders observed prerequisites before callers, separates
 investigation, remediation and verification, and never executes infrastructure
 commands. State-changing recommendations require human approval.
 
+## Integrated API
+
+The Phase 5.1 backend runs the existing live telemetry, RCA, explanation,
+workflow-impact and advisory-recovery components as one bounded job. Reports
+are written to `artifacts/incident_reports/`; research artifacts are unchanged.
+
+```powershell
+$Py = ".\.venv\Scripts\python.exe"
+& $Py -m pytest -q tests\test_api.py
+& $Py -m uvicorn clinweave.app:app --app-dir src --host 127.0.0.1 --port 8200
+```
+
+Use `GET /api/v1/readiness` and `GET /api/v1/models`, submit an analysis with
+`POST /api/v1/incidents`, then poll
+`GET /api/v1/incidents/{job_id}/status` and read
+`GET /api/v1/incidents/{job_id}/result`. Supported horizons are 20, 40 and
+60 seconds. Replay requests use the catalog key `live-rca-87ed5e84`; replay
+files are allowlisted and cannot be supplied as arbitrary paths. Recovery
+output is advisory only and never executes actions.
+
 ## Run the synthetic testbed
 
 From the repository root:

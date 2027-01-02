@@ -345,6 +345,25 @@ state-changing remediation recommendation, and every such step requires human
 approval. Uncertain RCA or incomplete telemetry produces investigation-only
 plans and avoids automatic restarts of healthy services.
 
+## Phase 5.1 integrated API boundary
+
+`clinweave.app` exposes versioned health/readiness, model, incident submission,
+job-status and result endpoints. `IncidentAnalysisService` is the single
+orchestration boundary: it invokes live telemetry collection, label-free RCA,
+explanation, workflow impact and the advisory recovery planner in that order.
+Jobs are bounded in-process background work with `queued`, `running`,
+`completed`, `partial` and `failed` states. Reports are atomically written to
+`artifacts/incident_reports/`, separate from campaign, model and telemetry
+artifacts.
+
+Incident requests contain only an operational trigger, supported horizon and
+model choice. Replay uses a fixed catalog key for the preserved successful
+incident; arbitrary paths, labels, fault settings and experiment partitions
+are rejected. Local CORS is restricted to configured development origins.
+Recovery steps remain advisory and require human approval; the API never
+executes remediation commands. Held-out research data is not part of this
+operational boundary.
+
 - **Backend and analytical engines:** Python package under `src/clinweave`; owns API boundaries, correlation, graph analysis, explanation, impact assessment, and recovery planning as they are implemented in later checkpoints.
 - **Simulated healthcare services:** `services/simulated`; synthetic workflow handlers only. They must not depend on real hospital systems.
 - **Observability configuration:** `observability`; local, reproducible configuration and schemas for synthetic telemetry.
